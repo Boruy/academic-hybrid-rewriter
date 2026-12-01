@@ -1,11 +1,11 @@
 # LexiFAR architecture
 
-LexiFAR trains all four stages jointly. The first three predictions provide word feedback and auxiliary supervision. The final prediction combines features from all four stages and returns one rewritten sentence.
+LexiFAR trains all four stages jointly. Its default backbone is two unidirectional tanh RNN blocks, two Transformer blocks and two Mamba blocks. The first three predictions provide word feedback and auxiliary supervision. The final prediction combines features from all four stages and returns one rewritten sentence. Earlier LSTM checkpoints retain their saved architecture; new RNN runs start from random weights.
 
 | Prediction | Model | Role |
 | --- | --- | --- |
-| P1 | After the first LSTM | Locates words likely to need edits and creates guide E1. |
-| P2 | After the second LSTM | Predicts a single-word replacement or retention and creates guide E2. |
+| P1 | After the first tanh RNN | Locates words likely to need edits and creates guide E1. |
+| P2 | After the second tanh RNN | Predicts a single-word replacement or retention and creates guide E2. |
 | P3 | After the two Transformer blocks | Supervises an auxiliary sentence head and predicts refined word scores for guide E3. |
 | P4 | After fusion of F1, F2, F3 and F4 | Generates the single final rewrite. F4 comes from the two Mamba blocks. |
 
@@ -40,7 +40,7 @@ Run this from an installed checkout after training the current checkpoint. Adjus
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_academic_pairs_v3_payload_2_best'
+    $checkpoint = 'runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best'
     $sentence = 'The proposed method gets better results than the baseline.'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw 'Complete the current v8 training workflow before rewriting.'
@@ -62,7 +62,7 @@ To audit internal word decisions, first place distinct, independently reviewed r
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_academic_pairs_v3_payload_2_best'
+    $checkpoint = 'runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best'
     $wordTest = '.cache/reviewed_word_pairs.jsonl'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw 'Complete the current v8 training workflow before evaluating.'

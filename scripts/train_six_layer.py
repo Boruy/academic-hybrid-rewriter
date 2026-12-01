@@ -17,8 +17,8 @@ def main():
     parser.add_argument('--init-checkpoint', help='Override the initial checkpoint in the experiment config')
     parser.add_argument('--depth', choices=['joint', 'medium', 'deep'],
                         help='Default is joint; medium and deep train a single output')
-    parser.add_argument('--recurrent-block', choices=['lstm', 'rnn'],
-                        help='Override the first two recurrent blocks')
+    parser.add_argument('--recurrent-block', choices=['rnn', 'lstm'],
+                        help='Override the first two blocks; new runs default to tanh RNN and continuations use the saved choice')
     parser.add_argument('--middle-block', choices=['transformer', 'ffn'],
                         help='Override the middle two blocks for the self-attention comparison')
     parser.add_argument('--word-guidance', choices=['position', 'candidates'],

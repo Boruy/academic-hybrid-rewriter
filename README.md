@@ -4,7 +4,7 @@
 
 **LexiFAR** (Lexically Guided Feature Fusion for Academic Rewriting) revises English research sentences. A shared word edit module passes edit locations and probability-weighted replacement vectors between stages. Features from all four stages fuse into a single rewritten sentence. See the [LexiFAR architecture](docs/LexiFAR_Architecture.md).
 
-The default backbone has **2 LSTM + 2 Transformer + 2 Mamba** sequence blocks and trains from scratch with a training-only tokenizer. The training guide includes a comparison with two tanh RNN blocks and a middle self-attention ablation. [LexiFAR model and training](docs/LexiFAR_Training.md#compare-lstm-and-tanh-rnn-front-ends)
+The default backbone has **2 unidirectional tanh RNN + 2 Transformer + 2 Mamba** sequence blocks and trains from scratch with a training-only tokenizer. LSTM remains available for earlier checkpoints and an explicit recurrent comparison, alongside a middle self-attention ablation. [LexiFAR model and training](docs/LexiFAR_Training.md#compare-lstm-and-tanh-rnn-front-ends)
 
 This repository contains the datasets and their provenance, the six-layer model, training and full-split evaluation code, and the supporting configuration and checks. Checkpoints, prediction files and generated reports stay local in ignored directories. Historical baseline implementations, presentations and report pipelines have been removed.
 
@@ -43,7 +43,7 @@ The current recipe trains v8 from random weights on the v3 author revision datas
 
 ## Rewrite and evaluate with the selected checkpoint
 
-Use the checkpoint under `runs/six_layer_joint_v8_academic_pairs_v3_payload_2_best`. Training exports all 98 validation predictions. After selecting the checkpoint, evaluate all 87 test sentences. [Single-sentence command](docs/LexiFAR_Architecture.md#generate-a-final-rewrite) ? [Full test command](docs/LexiFAR_Training.md#evaluate-the-entire-split)
+Use the checkpoint under `runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best`. Training exports all 98 validation predictions. After selecting the checkpoint, evaluate all 87 test sentences. [Single-sentence command](docs/LexiFAR_Architecture.md#generate-a-final-rewrite) ? [Full test command](docs/LexiFAR_Training.md#evaluate-the-entire-split)
 
 The evaluator writes these files under `evaluation/validation-194/` or `evaluation/test-194/`.
 

@@ -53,6 +53,8 @@ class SixLayerTests(unittest.TestCase):
 
     def test_target_only_loss_and_all_layer_gradients(self):
         model = self.model()
+        self.assertEqual(model.layer_layout, ('rnn', 'rnn', 'transformer', 'transformer', 'mamba', 'mamba'))
+        self.assertTrue(all(isinstance(layer.rnn, torch.nn.RNN) for layer in model.layers[:2]))
         source = torch.tensor([[1, 4, 2], [1, 5, 2]])
         target = torch.tensor([[1, 6, 2], [1, 7, 2]])
         mask = torch.ones_like(source)
@@ -101,7 +103,7 @@ class SixLayerTests(unittest.TestCase):
             settings = ['--model', 'six_layer', '--depth', 'deep', '--tiny', '--device', 'cpu', '--data', str(data),
                         '--steps', '2', '--batch-size', '1', '--max-length', '16', '--eval-every', '1',
                         '--checkpoint-selection', 'best-validation', '--reject-truncation']
-            variant = ['--recurrent-block', 'rnn', '--middle-block', 'ffn']
+            variant = ['--middle-block', 'ffn']  # Exercise the new-run recurrent default.
             with contextlib.redirect_stdout(io.StringIO()):
                 result = run(parser().parse_args(settings + variant + ['--output', str(output)]))
                 metrics = evaluate_checkpoint(evaluation_parser().parse_args([

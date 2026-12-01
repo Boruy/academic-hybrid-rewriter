@@ -10,7 +10,7 @@ pending. Static review, file inspection and authorized GitHub synchronization ma
 
 ## Project scope and data
 
-- Maintain only the six-layer model: 2 LSTM + 2 Transformer + 2 Mamba blocks, together with its datasets, documentation, training/testing code and necessary setup/configuration.
+- Maintain only the six-layer model: 2 unidirectional tanh RNN + 2 Transformer + 2 Mamba blocks, together with its datasets, documentation, training/testing code and necessary setup/configuration. Retain LSTM support for earlier checkpoints and explicit recurrent ablations.
 - Keep repository documentation in English. Maintain the [project overview](docs/Project_Overview_ZH.md) in Chinese at the user's request.
 - Preserve frozen dataset bytes, manifests and generator source hashes. Use a new versioned study path for a changed corpus or partition.
 - Synthetic pairs are training-only. AI triage and upstream intent signals are not independent human approvals.

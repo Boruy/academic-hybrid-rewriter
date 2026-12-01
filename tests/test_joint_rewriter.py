@@ -40,6 +40,8 @@ class JointRewriterTests(unittest.TestCase):
                 with self.subTest(layers=layers, fused=fused):
                     path.write_text(json.dumps(saved), encoding='utf8')
                     model = SixLayerRewriter(SixLayerConfig.load(path))
+                    self.assertEqual(model.layer_layout, ('lstm', 'lstm', 'transformer', 'transformer', 'mamba', 'mamba'))
+                    self.assertTrue(all(isinstance(layer.rnn, torch.nn.LSTM) for layer in model.layers[:2]))
                     self.assertEqual(model.prediction_stage_layers, layers)
                     self.assertEqual(model.final_fusion is not None, fused)
                     self.assertFalse(model.config.candidate_guidance)

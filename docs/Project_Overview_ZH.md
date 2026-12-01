@@ -12,8 +12,8 @@
 
 | 预测点 | 实现 | 作用 |
 | --- | --- | --- |
-| P1 | 第一层 LSTM | 定位可能需要修改的单词，生成词级引导 E1。 |
-| P2 | 第二层 LSTM | 学习单词替换或保留，生成 E2。例如根据语境替换 `get access` 中的 `get`，保留 `get stuck` 中的 `get`。 |
+| P1 | 第一层单向 tanh RNN | 定位可能需要修改的单词，生成词级引导 E1。 |
+| P2 | 第二层单向 tanh RNN | 学习单词替换或保留，生成 E2。例如根据语境替换 `get access` 中的 `get`，保留 `get stuck` 中的 `get`。 |
 | P3 | 两层 Transformer | 通过辅助句级预测学习重述，并细化词分数以生成 E3。 |
 | P4 | 融合 F1、F2、F3 与两层 Mamba 后的 F4 | 混合词表生成和原文 token 复制，预测整词编辑程序并应用到原句。 |
 
@@ -24,7 +24,7 @@
 
 每个 token 位置的 F1–F4 特征拼接后，用一层可学习的 `4d → d` 投影融合成 P4 的输入。训练和缓存解码都从原文计算词级引导，参考答案用于训练监督。详见[结构图与联合训练说明](LexiFAR_Architecture.md#architecture-and-loss)。
 
-默认主干使用两层 LSTM。设置 `--recurrent-block rnn` 可在相同的两个层位使用单向 tanh RNN。设置 `--middle-block ffn` 可用中间两层逐 token 的前馈网络做自注意力对照。四组均在第 1、2、4、6 层读出，使用相同的词级反馈、联合损失、原文复制头和整词编辑解码。检查点保存实际的层类型，早期配置按 LSTM 和 Transformer 加载。[RNN 与自注意力对照命令](LexiFAR_Training.md#compare-lstm-and-tanh-rnn-front-ends)
+默认主干已改为两层单向 tanh RNN，完整层序为 `RNN → RNN → Transformer → Transformer → Mamba → Mamba`，新建模型和新训练均默认使用该结构。设置 `--recurrent-block lstm` 可做原 LSTM 前端对照；设置 `--middle-block ffn` 可用中间两层逐 token 的前馈网络做自注意力对照。四组均在第 1、2、4、6 层读出，使用相同的词级反馈、联合损失、原文复制头和整词编辑解码。检查点保存实际层类型，缺少该字段的早期配置仍按 LSTM 加载；从旧 LSTM 检查点续训也沿用 LSTM。RNN 需从随机权重新训练。[RNN 与自注意力对照命令](LexiFAR_Training.md#compare-lstm-and-tanh-rnn-front-ends)
 
 P4 对原文位置计算注意力，通过学习得到的权重混合复制概率与词表生成概率。v6 在复制注意力上减去 E3 边缘增强前的编辑位置权重，使复制更偏向模型判断应保留的原词。多次出现的原文 token 会合并概率，句首、句末、填充和目标段 token 不参与复制。旧检查点按保存的配置加载。
 
@@ -79,15 +79,17 @@ v3 构建生成 `.cache/academic-pairs-v3/experiment.json`，其中隐藏维度�
 
 ### 当前训练与验证
 
-使用 v8 整词编辑模型和 v3 作者修订语料从随机权重训练。当前命令给 P4 的插入和替换内容两倍训练权重，以未加权的 P4 验证交叉熵选择检查点。最多训练 2,000 步，每 250 步验证一次，连续四次无改善时停止。命令会按需构建 v3，并导出全部 98 条验证预测。[v8 + v3 完整 PowerShell 流程](LexiFAR_Training.md#train-on-the-author-revision-expansion)
+使用默认两层 tanh RNN 的 v8 整词编辑模型和 v3 作者修订语料从随机权重训练。当前命令显式指定 `--recurrent-block rnn`，也适用于之前已生成的 v3 配置，输出到独立的 RNN 目录，保留已有 LSTM 训练结果。命令给 P4 的插入和替换内容两倍训练权重，以未加权的 P4 验证交叉熵选择检查点。最多训练 2,000 步，每 250 步验证一次，连续四次无改善时停止。命令会按需构建 v3，并导出全部 98 条验证预测。RNN 训练、测试和质量对照待手动运行。[v8 + v3 完整 PowerShell 流程](LexiFAR_Training.md#train-on-the-author-revision-expansion)
 
 ### 单句改写、测试与结果查看
 
-训练结束后，用 `runs/six_layer_joint_v8_academic_pairs_v3_payload_2_best` 检查点试用单句改写和全量测试。`evaluation/validation-194/` 和 `evaluation/test-194/` 中的 `predictions.csv`、`predictions.jsonl` 和 `metrics.json` 记录原文、参考、预测及编辑诊断。[单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#evaluate-the-entire-split) · [独立词级评估](LexiFAR_Architecture.md#test-the-fused-rewrite)
+训练结束后，用 `runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best` 检查点试用单句改写和全量测试。`evaluation/validation-194/` 和 `evaluation/test-194/` 中的 `predictions.csv`、`predictions.jsonl` 和 `metrics.json` 记录原文、参考、预测及编辑诊断。[单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#evaluate-the-entire-split) · [独立词级评估](LexiFAR_Architecture.md#test-the-fused-rewrite)
 
 RNN 对照采用同一 v3 分词器、训练数据、种子和固定 2,000 步预算，输出到 `runs/six_layer_joint_v8_v3_recurrent_ablation`。先比较两组带 Transformer 的改写，再分别计算 LSTM、RNN 搭配自注意力相对 FFN 的验证指标增益。整词编辑评估新增 `source_edit_positions`，统计与参考命中的位置、漏改位置、额外改动位置及精确率和召回率。具体替换是否正确仍要看逐句预测。四组训练和评价待手动运行。[PowerShell 对照流程](LexiFAR_Training.md#compare-lstm-and-tanh-rnn-front-ends)
 
 ## 已有运行的逐条结果
+
+以下记录来自切换默认前端之前的 LSTM 模型，不能作为 RNN 模型的实测结果。RNN 默认结构尚待手动训练和评价。
 
 ### v8 的续训记录
 
@@ -161,6 +163,7 @@ v6 已保存同一检查点启用和停用引导的两份验证预测。v7 语�
 
 | 日期 | 改动 | 验证与状态 |
 | --- | --- | --- |
+| 2026-12-01 | 将默认前两层直接替换为单向 tanh RNN，同步新训练配置、架构图与训练命令，使用独立 RNN 输出目录；保留旧 LSTM 检查点加载和显式对照。 | 已静态核对新建模型、训练默认值和旧配置回退路径；核对 Python 语法、JSON、SVG、PowerShell 命令语法及 SHA-256 清单。回归测试、RNN 训练与评价待手动运行。 |
 | 2026-11-24 | 增加两层单向 tanh RNN 前端和中间两层 FFN 的自注意力对照，导出实际层序及最终编辑位置指标。 | 已静态核对训练、配置加载、缓存与评估路径及 PowerShell 命令。回归测试、四组训练与验证待手动运行。 |
 | 2026-11-23 | 更新英文横版 LexiFAR v8 流程图，补齐 P4 整词编辑解码、事实保护和联合损失。 | 核对模型、训练目标和推理代码，检查 SVG 结构与渲染。 |
 | 2026-11-23 | 训练文档聚焦模型介绍和当前 v8 + v3 运行指令，历史结果集中在中文总览。 | 已静态核对命令语法和文档链接。训练和评估由用户运行。 |

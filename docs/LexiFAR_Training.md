@@ -6,8 +6,8 @@ The default backbone contains exactly **six sequence layers**.
 
 | Layer | Module | Function |
 | --- | --- | --- |
-| 1 | Unidirectional LSTM | Local sequential features and recurrent memory |
-| 2 | Unidirectional LSTM | Further recurrent composition |
+| 1 | Unidirectional tanh RNN | Local sequential features and recurrent memory |
+| 2 | Unidirectional tanh RNN | Further recurrent composition |
 | 3 | Transformer block | Causal multi-head self-attention and feed-forward network |
 | 4 | Transformer block | Further contextual interaction |
 | 5 | Mamba block | Selective state-space sequence mixing |
@@ -47,9 +47,9 @@ The single-sentence command returns the source when an edit changes a protected 
 
 ## Train on the author revision expansion
 
-Train v8 from random weights with `.cache/academic-pairs-v3`. Each sentence batch draws eight real pairs, six original synthetic pairs and two grammar pairs. The launcher verifies the corpus and loads the saved v1-trained byte-level BPE tokenizer.
+Train v8 with the default two tanh RNN blocks from random weights with `.cache/academic-pairs-v3`. Each sentence batch draws eight real pairs, six original synthetic pairs and two grammar pairs. The launcher verifies the corpus and loads the saved v1-trained byte-level BPE tokenizer. The command explicitly selects `--recurrent-block rnn` so previously prepared experiment configs also use the new front end. It writes to a separate RNN run directory; existing corpora, tokenizers and LSTM checkpoints are preserved. Training and evaluation of the new default are pending manual execution.
 
-The current recipe gives P4 insertion and replacement tokens twice the weight of its edit boundaries and control tokens. Checkpoint selection uses unweighted P4 validation cross-entropy. The run uses seed 42 and up to 2,000 updates, checks validation every 250 updates and stops after four consecutive checks without improvement. The selected checkpoint and validation exports go under `runs/six_layer_joint_v8_academic_pairs_v3_payload_2_best`.
+The current recipe gives P4 insertion and replacement tokens twice the weight of its edit boundaries and control tokens. Checkpoint selection uses unweighted P4 validation cross-entropy. The run uses seed 42 and up to 2,000 updates, checks validation every 250 updates and stops after four consecutive checks without improvement. The selected checkpoint and validation exports go under `runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best`.
 
 Run the PowerShell blocks from an installed checkout. Adjust the first `Set-Location` if your checkout is elsewhere. The training block builds v3 if needed and the pinned alignment is cached. [Environment setup](Environment_Setup.md) ? [Complete alignment download and v3 build commands](Dataset_Card.md#author-revision-expansion)
 
@@ -60,7 +60,7 @@ Run the PowerShell blocks from an installed checkout. Adjust the first `Set-Loca
     $alignment = '.cache/arxivedits/train_alignment.json'
     $data = '.cache/academic-pairs-v3'
     $config = "$data/experiment.json"
-    $run = 'runs/six_layer_joint_v8_academic_pairs_v3_payload_2_best'
+    $run = 'runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best'
     & $python -m unittest discover -s tests -p 'test_academic_pair_expansion.py' -v
     if ($LASTEXITCODE -ne 0) { throw 'Expansion regression test failed. See the output above.' }
     & $python -m unittest discover -s tests -p 'test_span_edits.py' -v
@@ -72,7 +72,7 @@ Run the PowerShell blocks from an installed checkout. Adjust the first `Set-Loca
         & $python scripts/expand_academic_pairs.py --version 3 --author-revisions $alignment
         if ($LASTEXITCODE -ne 0) { throw 'v3 dataset build failed. See the output above.' }
     }
-    & $python scripts/train_six_layer.py --config $config --output $run --steps 2000 --seed 42 --span-payload-weight 2.0 --checkpoint-selection best-validation --early-stopping-patience 4
+    & $python scripts/train_six_layer.py --config $config --output $run --recurrent-block rnn --steps 2000 --seed 42 --span-payload-weight 2.0 --checkpoint-selection best-validation --early-stopping-patience 4
     if ($LASTEXITCODE -ne 0) { throw 'v3 training failed. See the output above.' }
     & $python -m academic_rewriter.test --checkpoint $run --data $data --split validation --batch-size 8 --max-new-tokens 194 --limit 0 --span-copy-scale 1.0 --output "$run/evaluation/validation-194"
     if ($LASTEXITCODE -ne 0) { throw 'v3 validation failed. See the output above.' }
@@ -83,7 +83,7 @@ The completed run records `selected_step` in `result.json` and saves the selecte
 
 ## Compare LSTM and tanh RNN front ends
 
-Use `--recurrent-block rnn` to put a unidirectional tanh RNN at each of the first two positions. Use `--middle-block ffn` to run the third and fourth blocks with their tokenwise feed-forward sublayers alone. P1–P4 read layers 1, 2, 4 and 6 in every run. All runs use the same word feedback, source copy head and whole-word edit decoder. Checkpoints save both block choices and use them for evaluation and continuation. Earlier checkpoint configs load with LSTM and Transformer blocks.
+New runs default to a unidirectional tanh RNN at each of the first two positions. Use `--recurrent-block lstm` for the LSTM comparison. Use `--middle-block ffn` to run the third and fourth blocks with their tokenwise feed-forward sublayers alone. P1–P4 read layers 1, 2, 4 and 6 in every run. All runs use the same word feedback, source copy head and whole-word edit decoder. Checkpoints save both block choices and use them for evaluation and continuation. Earlier checkpoint configs without a recurrent block field load with LSTM and Transformer blocks. Continuing an LSTM checkpoint keeps its LSTM blocks; start a fresh run to use RNN. The historical `configs/six_layer_grammar_edits.json` remains a continuation recipe for its saved LSTM parent.
 
 The block below uses the prepared v3 corpus and tokenizer. Run the v3 build procedure if the experiment config is missing. It trains each layout from scratch for 2,000 updates with seed 42, uses the same P4 weights and selects the lowest P4 validation loss. Use `$middleBlocks = @('transformer')` for the two-run recurrent comparison. Include `ffn` to measure the contribution of middle self-attention for each recurrent choice. [Build the v3 corpus](Dataset_Card.md#author-revision-expansion)
 
@@ -124,7 +124,7 @@ Run this after selecting the current checkpoint on validation. It evaluates all 
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
     $data = '.cache/academic-pairs-v3'
-    $run = 'runs/six_layer_joint_v8_academic_pairs_v3_payload_2_best'
+    $run = 'runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best'
     if (-not (Test-Path -LiteralPath "$run/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw "Complete the v3 training run at $run before evaluating the test split."
     }
@@ -142,7 +142,7 @@ Use this block to export the full validation split from a trained checkpoint.
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
     $data = '.cache/academic-pairs-v3'
-    $run = 'runs/six_layer_joint_v8_academic_pairs_v3_payload_2_best'
+    $run = 'runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best'
     if (-not (Test-Path -LiteralPath "$run/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw "Complete the v3 training run at $run before evaluating the validation split."
     }
@@ -160,7 +160,7 @@ Run validation with copy scales 1.0 and 0.5 on the same checkpoint. Each scale w
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
     $data = '.cache/academic-pairs-v3'
-    $run = 'runs/six_layer_joint_v8_academic_pairs_v3_payload_2_best'
+    $run = 'runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best'
     if (-not (Test-Path -LiteralPath "$run/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw "Complete the v3 training run at $run before comparing copy settings."
     }

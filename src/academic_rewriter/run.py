@@ -229,7 +229,7 @@ def run(args):
             prediction_stages=4 if depth == 'joint' else 3, fuse_stage_outputs=depth == 'joint',
             candidate_guidance=depth == 'joint' and args.word_guidance != 'position',
             source_copy=bool(args.source_copy), contextual_edits=bool(args.contextual_edits), span_edits=span_mode,
-            recurrent_block=args.recurrent_block or 'lstm', middle_block=args.middle_block or 'transformer')
+            recurrent_block=args.recurrent_block or 'rnn', middle_block=args.middle_block or 'transformer')
     elif upgrade_spans:
         six_config = replace(six_config, span_edits=True, vocab_size=len(tokenizer) + six_config.max_positions // 2)
     tokenizer.padding_side='right'; tokenizer.save_pretrained(out/'tokenizer')
@@ -458,7 +458,7 @@ def parser():
     p.add_argument('--depth', choices=CHECKPOINT_DEPTHS,
                    help='New runs default to joint; continuations use the saved depth')
     p.add_argument('--recurrent-block', choices=RECURRENT_BLOCKS,
-                   help='First two blocks: LSTM (default) or single-direction tanh RNN')
+                   help='First two blocks: single-direction tanh RNN (new-run default) or LSTM; continuations use the saved choice')
     p.add_argument('--middle-block', choices=MIDDLE_BLOCKS,
                    help='Middle two blocks: causal Transformer (default) or tokenwise feed-forward only')
     p.add_argument('--word-data', default='data/word-formality-v1/train.jsonl', help='Word training pairs for the joint model')

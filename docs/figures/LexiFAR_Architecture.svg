@@ -2,7 +2,7 @@
      width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="diagram-title diagram-description">
   <title id="diagram-title">LexiFAR v8 architecture and whole-word editing</title>
   <desc id="diagram-description">Four supervised stages share a six-block backbone. The first and second stages
-    use one LSTM each, the third uses two Transformers, and the fourth uses two Mamba blocks. Source-only
+    use one unidirectional tanh RNN each, the third uses two Transformers, and the fourth uses two Mamba blocks. Source-only
     word predictions at the first three stages produce position weights and probability-weighted replacement
     vectors for the next stage. Stage three also has an auxiliary sentence loss. All four projected features
     are concatenated per token and projected from 4d to d. P4 mixes tied vocabulary and source-copy
@@ -196,7 +196,7 @@
     <rect x="39" y="270" width="220" height="48" fill="#283c50" opacity=".18"/>
     <rect x="37" y="268" width="220" height="48" rx="0" fill="#edbaa2" class="box"/>
     <rect x="39.5" y="270.5" width="215" height="43" fill="none" stroke="#fff3d5" stroke-width="1"/>
-    <text x="147" y="298" class="node-label mid">LSTM block</text>
+    <text x="147" y="298" class="node-label mid">tanh RNN block</text>
     <text x="247" y="307" class="reading end">×1</text>
     <path class="gray-flow" d="M147 318V338"/>
     <rect x="79" y="341" width="136" height="24" rx="0" fill="#f8d9d8" class="box"/>
@@ -205,7 +205,7 @@
     <rect x="39" y="392" width="220" height="48" fill="#283c50" opacity=".18"/>
     <rect x="37" y="390" width="220" height="48" rx="0" fill="#edbaa2" class="box"/>
     <rect x="39.5" y="392.5" width="215" height="43" fill="none" stroke="#fff3d5" stroke-width="1"/>
-    <text x="147" y="420" class="node-label mid">LSTM block</text>
+    <text x="147" y="420" class="node-label mid">tanh RNN block</text>
     <text x="247" y="429" class="reading end">×1</text>
     <path class="gray-flow" d="M147 440V458"/>
     <rect x="79" y="461" width="136" height="24" rx="0" fill="#f8d9d8" class="box"/>

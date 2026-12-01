@@ -15,6 +15,7 @@ class RewriteDepthTests(unittest.TestCase):
             config_path.write_text(json.dumps({'vocab_size': 24}), encoding='utf8')
             config = SixLayerConfig.load(config_path)
         self.assertEqual(config.depth, 'deep')
+        self.assertEqual(config.recurrent_block, 'lstm')
         self.assertEqual(SixLayerRewriter(config).active_layer_count, 6)
 
     def test_medium_uses_four_blocks_in_training_and_cached_generation(self):

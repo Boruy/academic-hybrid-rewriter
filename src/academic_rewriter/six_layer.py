@@ -22,7 +22,7 @@ NEURAL_DEPTHS = {'medium': 4, 'deep': 6}
 CHECKPOINT_DEPTHS = ('joint', *NEURAL_DEPTHS)
 WORD_LAYERS = 2
 FOUR_STAGE_LAYERS = (1, WORD_LAYERS, *NEURAL_DEPTHS.values())
-RECURRENT_BLOCKS = ('lstm', 'rnn')
+RECURRENT_BLOCKS = ('rnn', 'lstm')
 MIDDLE_BLOCKS = ('transformer', 'ffn')
 
 
@@ -57,7 +57,7 @@ class SixLayerConfig:
     source_copy: bool = False
     contextual_edits: bool = False
     span_edits: bool = False
-    recurrent_block: str = 'lstm'
+    recurrent_block: str = 'rnn'
     middle_block: str = 'transformer'
 
     def __post_init__(self):
@@ -114,7 +114,10 @@ class SixLayerConfig:
 
     @classmethod
     def load(cls, path):
-        return cls(**json.loads(Path(path).read_text(encoding='utf8')))
+        settings = json.loads(Path(path).read_text(encoding='utf8'))
+        # Checkpoints saved before block selection always used an LSTM front end.
+        settings.setdefault('recurrent_block', 'lstm')
+        return cls(**settings)
 
 
 class RecurrentBlock(nn.Module):
