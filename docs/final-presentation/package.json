@@ -1,0 +1,16 @@
+{
+  "name": "lexifar-final-presentation",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "scripts": {
+    "dev": "slidev --port 3030",
+    "build": "slidev build --out ../../output/lexifar-final/site"
+  },
+  "devDependencies": {
+    "@slidev/cli": "53.2.1",
+    "@slidev/theme-default": "0.25.0"
+  }
+}

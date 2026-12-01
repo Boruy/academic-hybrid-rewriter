@@ -2,6 +2,8 @@
 
 [Project overview in Chinese](docs/Project_Overview_ZH.md)
 
+[CS 1675 final presentation and Slidev instructions](docs/final-presentation/README.md)
+
 **LexiFAR** (Lexically Guided Feature Fusion for Academic Rewriting) revises English research sentences. A shared word edit module passes edit locations and probability-weighted replacement vectors between stages. Features from all four stages fuse into a single rewritten sentence. See the [LexiFAR architecture](docs/LexiFAR_Architecture.md).
 
 The default backbone has **2 unidirectional tanh RNN + 2 Transformer + 2 Mamba** sequence blocks and trains from scratch with a training-only tokenizer. LSTM remains available for earlier checkpoints and an explicit recurrent comparison, alongside a middle self-attention ablation. [LexiFAR model and training](docs/LexiFAR_Training.md#compare-lstm-and-tanh-rnn-front-ends)
