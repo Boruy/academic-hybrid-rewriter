@@ -95,13 +95,12 @@ Source: Dataset Card, Author revision expansion, and the local v3 manifest. The 
 
 ---
 layout: editorial
-clicks: 8
+clicks: 12
 ---
 
 <div class="frame dark">
-  <p class="eyebrow">MODEL / FORWARD PASS</p>
-  <h1>How one word travels through LexiFAR</h1>
-  <p class="lead">Follow the representation of “get” in an illustrative rewrite.</p>
+  <p class="eyebrow">MODEL / ILLUSTRATIVE FORWARD PASS</p>
+  <h1>From source tokens to a revised sentence</h1>
   <ForwardPass :step="$clicks" />
   <div class="folio">04</div>
 </div>
@@ -109,15 +108,20 @@ clicks: 8
 <!--
 Borui Ning · 80 seconds
 
-The source stays in the prefix. Follow its hidden representation as you advance.
+Use Play for a continuous pass, or use the arrow keys to pause at a stage.
+The BPE pieces and IDs are from the saved tokenizer. The edit and internal motion illustrate the computation.
+[click] Split the source. Read the three pieces of the quantity aloud, including the comma.
+[click] Sum three embeddings per position. Each small strip stands for a vector; its marks are schematic.
 [click] RNN 1 reads left to right. P1 identifies a possible edit.
 [click] E1 carries location and replacement information to RNN 2. P2 refines word choice.
-[click] Follow E2 into causal self-attention.
+[click] Follow E2 into causal self-attention. At the position of “get”, the visible prefix includes BOS, “We” and “ get”.
 [click] The second Transformer gives F3. P3 also learns an auxiliary sentence target.
 [click] E3 guides the input to the first Mamba block.
 [click] The second Mamba block yields the deepest readout, F4.
 [click] Trace all four violet paths together. The projection fuses features at each position.
-[click] The head mixes vocabulary and source-copy probabilities. In this authored example the renderer applies [1, 2) with the payload “ gain”. The quantity stays intact.
+[click] P4 decodes the example program one symbol at a time. Each target token is fed through the cached backbone to predict the next one. The displayed 1 and 2 are word-boundary indexes.
+[click] Apply [1, 2) to the original word units and insert the payload “ gain”.
+[click] Compare input and output. The quantity and surrounding text survive. Slide 10 shows an actual saved validation output.
 Source: LexiFAR Architecture, Architecture and loss. The paths illustrate the computation rather than measured activations.
 -->
 
@@ -287,7 +291,7 @@ layout: editorial
     <div class="result-row" v-click="3" role="row">
       <b role="cell">LSTM + FFN</b><div class="dot-track" role="cell"><span style="--x:15.55%"><b>0.7962</b></span></div><span role="cell">4.698</span>
     </div>
-    <div class="results-axis" aria-hidden="true"><span></span><div><span>0.790</span><span>0.800</span><span>0.810</span><span>0.820</span><span>0.830</span></div><span></span></div>
+    <div class="results-axis" aria-hidden="true"><span></span><div><span style="--tick:0%">0.790</span><span style="--tick:25%">0.800</span><span style="--tick:50%">0.810</span><span style="--tick:75%">0.820</span><span style="--tick:100%">0.830</span></div><span></span></div>
   </div>
   <p v-click="4" class="callout">Copy leads the default model by 0.0244 ROUGE-L on validation. Both FFN controls narrowly lead their Transformer counterparts.</p>
   <div class="folio">09</div>

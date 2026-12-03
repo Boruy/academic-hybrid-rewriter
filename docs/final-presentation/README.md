@@ -14,7 +14,9 @@ npm.cmd run dev
 
 Open [the audience view](http://localhost:3030/) and [the presenter view](http://localhost:3030/presenter) in separate windows. Use the right arrow or Space to advance animations and the left arrow to rewind. Check the click sequence and slide layout in presenter mode before class.
 
-On slide 4, advance eight times to follow one source representation through six blocks, then through feature fusion and edit rendering. Each advance sends a pulse along the active connection. Step back and advance again to replay a transfer. The layer colors and caption also record each step for reduced-motion displays and still exports.
+With the server running, open [the model walkthrough](http://localhost:3030/4). Select **Play** to advance through the 12 steps, **Pause** to hold a frame and **Replay** to start again after the final frame. Arrow keys also work. Launch the server with the command above. Slidev 53.2.1 treats `--open` as a boolean and accepts the slide number in the browser URL.
+
+For rehearsal, start at click 0 and check that the source becomes 11 byte-level BPE pieces. Then follow their embeddings through the six blocks, the four feature readouts into P4, the edit program, the rendered sentence and the quantity check. Step back from the output to revisit the edit. The token IDs match the saved v3 tokenizer. The vector strips and edit illustrate the architecture. Slide 10 contains a saved model prediction. PowerPoint click-step export captures the individual states.
 
 With pnpm, use `pnpm.cmd install` and `pnpm.cmd run dev` from the same directory.
 

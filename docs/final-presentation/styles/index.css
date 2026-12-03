@@ -323,7 +323,7 @@
   transition: transform 475ms ease 90ms;
 }
 
-.lexifar-talk .frame .slidev-vclick-hidden i {
+.lexifar-talk .frame .probabilities.slidev-vclick-hidden i {
   transform: scaleX(0);
 }
 
@@ -540,9 +540,13 @@
 }
 
 .lexifar-talk .frame .results-axis div {
-  display: flex;
-  justify-content: space-between;
-  margin: 0 -16px;
+  position: relative;
+  height: 17px;
+}
+.lexifar-talk .frame .results-axis div > span {
+  position: absolute;
+  left: var(--tick);
+  transform: translateX(-50%);
 }
 
 .lexifar-talk .frame .results + .callout {
