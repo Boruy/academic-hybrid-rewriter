@@ -22,6 +22,8 @@
 - **位置**用 `1 − P(KEEP)` 定位可能需要修改的词，并用一维膨胀减腐蚀突出子词边界。
 - **替换内容**按概率加权求和候选词向量，再作为残差加到原词的子词位置。`KEEP` 和通用 `EDIT` 对候选向量的贡献为零。同一个 `get` 可按语境传递 `gain` 或 `obtain` 的信息。
 
+可选的 `--word-guidance self-conditioned` 让 P1、P2、P3 用一个共享投影，把掩码后的完整类别分布转成向量。`KEEP`、具体替换词和启用时的通用 `EDIT` 各自拥有可学习向量，按分类概率加权后加入原词的子词特征。位置引导和 P4 的复制偏置继续使用原有编辑概率。默认新训练使用 `candidates`，续训使用检查点保存的模式。[结构说明](LexiFAR_Architecture.md#architecture-and-loss)
+
 每个 token 位置的 F1–F4 特征拼接后，用一层可学习的 `4d → d` 投影融合成 P4 的输入。训练和缓存解码都从原文计算词级引导，参考答案用于训练监督。详见[结构图与联合训练说明](LexiFAR_Architecture.md#architecture-and-loss)。
 
 默认主干已改为两层单向 tanh RNN，完整层序为 `RNN → RNN → Transformer → Transformer → Mamba → Mamba`，新建模型和新训练均默认使用该结构。设置 `--recurrent-block lstm` 可做原 LSTM 前端对照；设置 `--middle-block ffn` 可用中间两层逐 token 的前馈网络做自注意力对照。四组均在第 1、2、4、6 层读出，使用相同的词级反馈、联合损失、原文复制头和整词编辑解码。检查点保存实际层类型，缺少该字段的早期配置仍按 LSTM 加载；从旧 LSTM 检查点续训也沿用 LSTM。RNN 需从随机权重新训练。[RNN 与自注意力对照命令](LexiFAR_Training.md#compare-lstm-and-tanh-rnn-front-ends)
@@ -80,6 +82,8 @@ v3 构建生成 `.cache/academic-pairs-v3/experiment.json`，其中隐藏维度�
 ### 当前训练与验证
 
 使用默认两层 tanh RNN 的 v8 整词编辑模型和 v3 作者修订语料从随机权重训练。当前命令显式指定 `--recurrent-block rnn`，也适用于之前已生成的 v3 配置，输出到独立的 RNN 目录，保留已有 LSTM 训练结果。命令给 P4 的插入和替换内容两倍训练权重，以未加权的 P4 验证交叉熵选择检查点。最多训练 2,000 步，每 250 步验证一次，连续四次无改善时停止。命令会按需构建 v3，并导出全部 98 条验证预测。RNN 训练、测试和质量对照待手动运行。[v8 + v3 完整 PowerShell 流程](LexiFAR_Training.md#train-on-the-author-revision-expansion)
+
+`candidates` 与 `self-conditioned` 的对照复用同一 v3 数据、分词器、六层主干、种子和 2,000 步预算，分别从随机权重训练，输出到 `runs/six_layer_joint_v8_v3_word_guidance/`。词级反馈回归测试、对照训练和验证待手动执行。[自条件反馈对照命令](LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
 
 ### 单句改写、测试与结果查看
 
@@ -169,6 +173,7 @@ v6 已保存同一检查点启用和停用引导的两份验证预测。v7 语�
 
 | 日期 | 改动 | 验证与状态 |
 | --- | --- | --- |
+| 2026-12-03 | 新增可选的自条件词级反馈，将包含 `KEEP`、具体替换词和通用 `EDIT` 的分布通过 P1–P3 共享投影传入后续层。 | 已静态核对语法、检查点兼容路径和训练评估入口。回归测试及 v3 对照训练、验证待手动执行。 |
 | 2026-12-03 | 构建可独立托管的静态观众版，采用相对资源、哈希路由并排除讲稿。 | 在本机静态 HTTP 服务实播第 4 页至 12/12，并在 844×390 横屏视口检查最终画面。公网发布尚待完成。 |
 | 2026-12-03 | 修复模型组件导入 Slidev 上下文时缺少文件扩展名导致的加载错误。 | 在运行中的演讲者视图复现错误，修复后点击 Play，核实连播至 12/12、最终改写及下一页预览。 |
 | 2026-12-03 | 检查 14 页演示代码，将第 4 页扩为输入到输出的 12 步动画，更新启动指引并校准点图刻度。 | 静态核对分词、模型路径、点击与讲稿并检查模板及样式。浏览器连播、演讲者视图联动及 PPTX 导出待手动验证。 |

@@ -189,6 +189,7 @@ def run(args):
         metrics = by_depth[depths[0]]
         if fused:
             metrics.update(fuse_stage_outputs=True, candidate_guidance=model.config.candidate_guidance,
+                           word_guidance=model.config.word_guidance,
                            source_copy=model.config.source_copy, contextual_edits=model.config.contextual_edits,
                            span_edits=model.config.span_edits,
                            prediction_stage_layers=list(model.prediction_stage_layers),

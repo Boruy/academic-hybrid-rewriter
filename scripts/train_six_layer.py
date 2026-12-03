@@ -21,7 +21,7 @@ def main():
                         help='Override the first two blocks; new runs default to tanh RNN and continuations use the saved choice')
     parser.add_argument('--middle-block', choices=['transformer', 'ffn'],
                         help='Override the middle two blocks for the self-attention comparison')
-    parser.add_argument('--word-guidance', choices=['position', 'candidates'],
+    parser.add_argument('--word-guidance', choices=['position', 'candidates', 'self-conditioned'],
                         help='Override the joint word guidance in the experiment config')
     parser.add_argument('--log-every', type=int, help='Print progress every N updates')
     parser.add_argument('--steps', type=int, help='Override the optimizer update budget')

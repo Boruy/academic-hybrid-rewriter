@@ -81,6 +81,33 @@ Run the PowerShell blocks from an installed checkout. Adjust the first `Set-Loca
 
 The completed run records `selected_step` in `result.json` and saves the selected model in `weights.pt`. Check needed edits, malformed replacements and protected-expression changes alongside the copy baseline in `evaluation/validation-194`.
 
+## Train with self-conditioned word guidance
+
+Use `--word-guidance self-conditioned` to project the full masked word-class distribution between stages. `candidates` remains the default for new joint runs. Start from random weights to switch modes. A continuation uses the word guidance saved in its checkpoint. Training results and validation metrics record the mode as `word_guidance`.
+
+The following commands assume the prepared v3 corpus is available. They train both feedback modes with the same seed, data, backbone and fixed update budget, then evaluate all 98 validation sentences. Each mode writes to a separate checkpoint directory. [Build the v3 corpus](Dataset_Card.md#author-revision-expansion)
+
+```powershell
+& {
+    Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
+    $python = '.\.venv\Scripts\python.exe'
+    $data = '.cache/academic-pairs-v3'
+    $config = "$data/experiment.json"
+    if (-not (Test-Path -LiteralPath $config -PathType Leaf)) {
+        throw 'Build the v3 dataset using docs/Dataset_Card.md first.'
+    }
+    & $python -m unittest discover -s tests -p 'test_joint_rewriter.py' -v
+    if ($LASTEXITCODE -ne 0) { throw 'Joint rewriter regression checks failed.' }
+    foreach ($mode in @('candidates', 'self-conditioned')) {
+        $run = "runs/six_layer_joint_v8_v3_word_guidance/$mode"
+        & $python scripts/train_six_layer.py --config $config --output $run --recurrent-block rnn --middle-block transformer --word-guidance $mode --steps 2000 --seed 42 --span-payload-weight 2.0 --checkpoint-selection best-validation --early-stopping-patience 0
+        if ($LASTEXITCODE -ne 0) { throw "Training failed for $mode." }
+        & $python -m academic_rewriter.test --checkpoint $run --data $data --split validation --batch-size 8 --max-new-tokens 194 --limit 0 --span-copy-scale 1.0
+        if ($LASTEXITCODE -ne 0) { throw "Validation failed for $mode." }
+    }
+}
+```
+
 ## Compare LSTM and tanh RNN front ends
 
 New runs default to a unidirectional tanh RNN at each of the first two positions. Use `--recurrent-block lstm` for the LSTM comparison. Use `--middle-block ffn` to run the third and fourth blocks with their tokenwise feed-forward sublayers alone. P1–P4 read layers 1, 2, 4 and 6 in every run. All runs use the same word feedback, source copy head and whole-word edit decoder. Checkpoints save both block choices and use them for evaluation and continuation. Earlier checkpoint configs without a recurrent block field load with LSTM and Transformer blocks. Continuing an LSTM checkpoint keeps its LSTM blocks; start a fresh run to use RNN. The historical `configs/six_layer_grammar_edits.json` remains a continuation recipe for its saved LSTM parent.

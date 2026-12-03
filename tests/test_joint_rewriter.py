@@ -45,8 +45,10 @@ class JointRewriterTests(unittest.TestCase):
                     self.assertEqual(model.prediction_stage_layers, layers)
                     self.assertEqual(model.final_fusion is not None, fused)
                     self.assertFalse(model.config.candidate_guidance)
+                    self.assertEqual(model.config.word_guidance, 'position')
                     self.assertFalse(model.config.contextual_edits)
                     self.assertNotIn('word_candidate_embeddings', model.state_dict())
+                    self.assertNotIn('word_class_embeddings', model.state_dict())
                     self.assertIsNone(model.copy_head)
 
     def test_candidate_guide_weights_replacements_at_their_subword_positions(self):
@@ -72,6 +74,43 @@ class JointRewriterTests(unittest.TestCase):
         expected[0, 4, :2] = torch.tensor([.5, 2.])
         torch.testing.assert_close(guide[..., 1:], expected)
         self.assertEqual(guide[1].count_nonzero().item(), 0)  # KEEP has no candidate contribution.
+
+    def test_self_conditioning_projects_all_allowed_classes_and_round_trips(self):
+        config = SixLayerConfig(vocab_size=24, d_model=16, depth='joint', prediction_stages=4,
+                                fuse_stage_outputs=True, source_copy=True, contextual_edits=True,
+                                self_conditioned_guidance=True, word_replacements=word_replacements(WORDS))
+        model = SixLayerRewriter(config)
+        probabilities = torch.tensor([[.25, .25, 0., .5], [.25, 0., .75, 0.], [1., 0., 0., 0.]])
+        logits = probabilities.log().requires_grad_()
+        rows = torch.tensor([0, 0, 1])
+        spans = torch.tensor([[1, 1, 1, 0, 0, 0], [0, 0, 0, 0, 1, 0], [0, 1, 0, 0, 0, 0]],
+                             dtype=torch.bool)
+        text_mask = torch.tensor([[0, 1, 1, 1, 1, 0], [0, 1, 0, 0, 0, 0]], dtype=torch.bool)
+        self.assertEqual(model.word_class_embeddings.count_nonzero().item(), 0)
+        with torch.no_grad():
+            model.word_class_embeddings[:, :4] = torch.eye(4)
+
+        guide = model._make_word_guide(logits, rows, spans, text_mask)
+        expected = torch.zeros(2, 6, config.d_model)
+        expected[0, 1:3, :4] = probabilities[0]
+        expected[0, 4, :4] = probabilities[1]
+        expected[1, 1, :4] = probabilities[2]
+        torch.testing.assert_close(guide[..., 1:-1], expected)
+        expected_bias = torch.zeros(2, 6)
+        expected_bias[0, [1, 2, 4]] = -.75
+        torch.testing.assert_close(model._copy_bias(guide.unsqueeze(2)), expected_bias)
+        posterior_grad, class_grad = torch.autograd.grad(guide[..., 1].sum(), (logits, model.word_class_embeddings))
+        self.assertNotEqual(posterior_grad[0, 3].item(), 0.)
+        self.assertEqual(posterior_grad[0, 2].item(), 0.)
+        self.assertTrue((class_grad[:, 0] > 0).all())
+
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary)/'six_layer_config.json'
+            config.save(config_path)
+            restored = SixLayerRewriter(SixLayerConfig.load(config_path))
+            self.assertEqual(restored.config.word_guidance, 'self-conditioned')
+            restored.load_state_dict(model.state_dict(), strict=True)
+            torch.testing.assert_close(restored._make_word_guide(logits, rows, spans, text_mask), guide)
 
     def test_final_loss_reaches_every_stage_projection_without_word_guides(self):
         torch.manual_seed(13)
@@ -136,20 +175,21 @@ class JointRewriterTests(unittest.TestCase):
         segments = torch.tensor([[0, 0, 0, 0, 1, 1, 1]])
         signals = torch.zeros(1, tokens.size(1), 3)
         signals[0, 1:3] = torch.tensor([[.5, .1, .3], [.2, .7, .4]])
-        for candidate_guidance in (False, True):
+        for mode in ('position', 'candidates', 'self-conditioned'):
             torch.manual_seed(8)
             model = SixLayerRewriter(SixLayerConfig(
                 vocab_size=24, d_model=16, attention_heads=2, ffn_dim=32, dropout=0., depth='joint',
-                prediction_stages=4, fuse_stage_outputs=True, candidate_guidance=candidate_guidance,
+                prediction_stages=4, fuse_stage_outputs=True, candidate_guidance=mode == 'candidates',
+                self_conditioned_guidance=mode == 'self-conditioned',
                 word_replacements=word_replacements(WORDS))).eval()
             guidance = signals
-            if candidate_guidance:
-                # Leave location scores at zero to isolate the candidate residual.
+            if mode != 'position':
+                # Leave location scores at zero to isolate the projected class residual.
                 guidance = signals.new_zeros((*signals.shape, 1 + model.config.d_model))
                 guidance[..., 1] = signals
             with torch.no_grad():
                 for depth, count in NEURAL_DEPTHS.items():
-                    with self.subTest(depth=depth, candidate_guidance=candidate_guidance):
+                    with self.subTest(depth=depth, word_guidance=mode):
                         expected = model.sequence_logits(tokens, mask, segments, depth=depth, word_guidance=guidance)
                         plain = model.sequence_logits(tokens, mask, segments, depth=depth)
                         self.assertFalse(torch.allclose(expected, plain))
@@ -299,6 +339,7 @@ class JointRewriterTests(unittest.TestCase):
             training = parser().parse_args(['--tiny', '--device', 'cpu', '--data', str(root),
                                             '--word-data', str(words), '--output', str(output), '--steps', '1',
                                             '--source-copy', '--contextual-edits', '--sampling', 'balanced',
+                                            '--word-guidance', 'self-conditioned',
                                             '--grammar-data', str(grammar), '--grammar-pairs-per-batch', '1',
                                             '--edit-target-weight', '3', '--batch-size', '4', '--max-length', '24',
                                             '--checkpoint-selection', 'final'])
@@ -315,8 +356,8 @@ class JointRewriterTests(unittest.TestCase):
             self.assertFalse(trained['test_set_used'])
             self.assertEqual(trained['rewrite_modes'], ['final'])
             self.assertTrue(trained['fuse_stage_outputs'])
-            self.assertTrue(trained['candidate_guidance'])
-            self.assertTrue(metrics['candidate_guidance'])
+            self.assertEqual(trained['word_guidance'], 'self-conditioned')
+            self.assertEqual(metrics['word_guidance'], 'self-conditioned')
             self.assertTrue(trained['source_copy'])
             self.assertTrue(metrics['source_copy'])
             self.assertTrue(trained['contextual_edits'])

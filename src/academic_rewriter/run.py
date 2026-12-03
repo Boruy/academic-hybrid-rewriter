@@ -172,8 +172,8 @@ def run(args):
             raise ValueError(f'Continuation requires the saved recurrent block ({six_config.recurrent_block})')
         if args.middle_block is not None and args.middle_block != six_config.middle_block:
             raise ValueError(f'Continuation requires the saved middle block ({six_config.middle_block})')
-        if args.word_guidance is not None and (args.word_guidance == 'candidates') != six_config.candidate_guidance:
-            raise ValueError('Continuation requires the saved word guidance')
+        if args.word_guidance is not None and args.word_guidance != six_config.word_guidance:
+            raise ValueError(f'Continuation requires the saved word guidance ({six_config.word_guidance})')
         if args.source_copy is not None and args.source_copy != six_config.source_copy:
             raise ValueError('Continuation requires the saved source-copy setting')
         if args.contextual_edits is not None and args.contextual_edits != six_config.contextual_edits:
@@ -181,6 +181,8 @@ def run(args):
         if args.span_edits is False and six_config.span_edits:
             raise ValueError('Continue a span-edit checkpoint with span edits enabled')
     depth = six_config.depth if parent else args.depth or 'joint'
+    if args.word_guidance == 'self-conditioned' and depth != 'joint':
+        raise ValueError('Self-conditioned word guidance requires joint training')
     span_mode = bool(args.span_edits) or (six_config.span_edits if parent else False)
     if args.span_payload_weight != 1. and not span_mode:
         raise ValueError('span-payload-weight requires span edits')
@@ -227,7 +229,8 @@ def run(args):
             pad_token_id=tokenizer.pad_token_id,bos_token_id=tokenizer.bos_token_id,
             eos_token_id=tokenizer.eos_token_id,depth=depth,word_replacements=replacements,
             prediction_stages=4 if depth == 'joint' else 3, fuse_stage_outputs=depth == 'joint',
-            candidate_guidance=depth == 'joint' and args.word_guidance != 'position',
+            candidate_guidance=depth == 'joint' and args.word_guidance in (None, 'candidates'),
+            self_conditioned_guidance=args.word_guidance == 'self-conditioned',
             source_copy=bool(args.source_copy), contextual_edits=bool(args.contextual_edits), span_edits=span_mode,
             recurrent_block=args.recurrent_block or 'rnn', middle_block=args.middle_block or 'transformer')
     elif upgrade_spans:
@@ -416,6 +419,7 @@ def run(args):
                       rewrite_modes=['final'] if fused else ['shallow', *model.sentence_depths],
                       fuse_stage_outputs=fused,
                       candidate_guidance=six_config.candidate_guidance,
+                      word_guidance=six_config.word_guidance,
                       prediction_stage_layers=list(model.prediction_stage_layers),
                       objective_weights=({'word': args.word_loss_weight, 'aux_sentence': .5, 'final_sentence': .5}
                                          if fused else {'shallow': args.word_loss_weight, 'medium': .5, 'deep': .5}),
@@ -467,7 +471,7 @@ def parser():
     p.add_argument('--grammar-pairs-per-batch', type=int, default=0, help='Grammar slots within the synthetic half of a balanced batch')
     p.add_argument('--edit-target-weight', type=float, default=1., help='P4 target multiplier at aligned edits and deletion boundaries')
     p.add_argument('--span-payload-weight', type=float, default=1., help='Training-only P4 weight on span replacement text')
-    p.add_argument('--word-guidance', choices=['position', 'candidates'],
+    p.add_argument('--word-guidance', choices=['position', 'candidates', 'self-conditioned'],
                    help='Fresh joint runs default to candidates; continuations use the saved setting')
     p.add_argument('--source-copy', action=argparse.BooleanOptionalAction,
                    help='Mix source copying into P4. Continuations use the saved setting.')

@@ -59,6 +59,7 @@ class SixLayerConfig:
     span_edits: bool = False
     recurrent_block: str = 'rnn'
     middle_block: str = 'transformer'
+    self_conditioned_guidance: bool = False
 
     def __post_init__(self):
         if self.recurrent_block not in RECURRENT_BLOCKS:
@@ -81,6 +82,8 @@ class SixLayerConfig:
             raise ValueError('Contextual edit guidance requires source copying')
         if self.candidate_guidance and (self.prediction_stages != 4 or not self.replacement_labels):
             raise ValueError('Candidate guidance requires four prediction stages and replacement labels')
+        if self.self_conditioned_guidance and (self.prediction_stages != 4 or self.candidate_guidance):
+            raise ValueError('Self-conditioned guidance requires four stages and excludes candidate guidance')
         if min(self.vocab_size, self.d_model, self.attention_heads, self.ffn_dim, self.d_state) < 1:
             raise ValueError('Model dimensions must be positive')
         if self.d_model % self.attention_heads or self.max_positions < 2:
@@ -108,6 +111,12 @@ class SixLayerConfig:
     def word_labels(self):
         labels = ('', *self.replacement_labels)  # Class zero retains the source word.
         return (*labels, '[EDIT]') if self.contextual_edits else labels
+
+    @property
+    def word_guidance(self):
+        if self.self_conditioned_guidance:
+            return 'self-conditioned'
+        return 'candidates' if self.candidate_guidance else 'position'
 
     def save(self, path):
         Path(path).write_text(json.dumps(asdict(self), indent=2) + '\n', encoding='utf8')
@@ -298,6 +307,10 @@ class SixLayerRewriter(nn.Module):
         self.word_candidate_embeddings = (
             nn.Parameter(torch.zeros(len(config.replacement_labels), config.d_model))
             if config.candidate_guidance else None)
+        # One bias-free posterior projection shared by P1, P2 and P3.
+        self.word_class_embeddings = (
+            nn.Parameter(torch.zeros(len(config.word_labels), config.d_model))
+            if config.self_conditioned_guidance else None)
         self.mid_predictions = (nn.ModuleDict({
             str(layer): nn.Sequential(nn.Linear(config.d_model, config.d_model), nn.GELU(),
                                       nn.Linear(config.d_model, config.d_model))
@@ -377,18 +390,20 @@ class SixLayerRewriter(nn.Module):
         location = word_boundary_guide(1 - probabilities[:, 0], rows, spans, text_mask,
                                       include_positions=self.config.contextual_edits)
         strength, positions = location if self.config.contextual_edits else (location, None)
-        if self.word_candidate_embeddings is None:
+        if self.word_class_embeddings is not None:
+            words = probabilities @ self.word_class_embeddings
+        elif self.word_candidate_embeddings is not None:
+            candidate_count = self.word_candidate_embeddings.size(0)
+            words = probabilities[:, 1:1 + candidate_count] @ self.word_candidate_embeddings
+        else:
             return strength if positions is None else torch.stack((strength, positions), dim=-1)
 
-        # Broadcast the probability-weighted replacement vector to the aligned subwords.
-        candidate_count = self.word_candidate_embeddings.size(0)
-        words = probabilities[:, 1:1 + candidate_count] @ self.word_candidate_embeddings
+        # Broadcast each projected word posterior to its aligned subwords.
         word_indices, token_indices = (spans & text_mask[rows]).nonzero(as_tuple=True)
         flat_indices = rows[word_indices] * text_mask.size(1) + token_indices
-        candidates = words.new_zeros(text_mask.numel(), self.config.d_model).index_add(
+        vectors = words.new_zeros(text_mask.numel(), self.config.d_model).index_add(
             0, flat_indices, words[word_indices])
-        candidates = candidates.reshape(*text_mask.shape, self.config.d_model)
-        features = [strength.unsqueeze(-1), candidates]
+        features = [strength.unsqueeze(-1), vectors.reshape(*text_mask.shape, self.config.d_model)]
         if positions is not None:
             features.append(positions.unsqueeze(-1))
         return torch.cat(features, dim=-1)
@@ -397,7 +412,7 @@ class SixLayerRewriter(nn.Module):
         if guide.ndim < hidden.ndim:
             return hidden + guide.unsqueeze(-1) * self.word_fusion(hidden)
         hidden = hidden + guide[..., :1] * self.word_fusion(hidden)
-        if self.word_candidate_embeddings is not None:
+        if self.config.word_guidance != 'position':
             hidden = hidden + guide[..., 1:1 + self.config.d_model]
         return hidden
 
@@ -417,9 +432,9 @@ class SixLayerRewriter(nn.Module):
 
     def _validate_guidance(self, tokens, word_guidance):
         expected = (*tokens.shape, len(self.word_guide_channels))
-        if self.config.candidate_guidance or self.config.contextual_edits:
-            candidate_size = self.config.d_model if self.config.candidate_guidance else 0
-            expected += (1 + candidate_size + int(self.config.contextual_edits),)
+        vector_size = self.config.d_model if self.config.word_guidance != 'position' else 0
+        if vector_size or self.config.contextual_edits:
+            expected += (1 + vector_size + int(self.config.contextual_edits),)
         if word_guidance is not None and (
                 self.word_fusion is None or word_guidance.shape != expected):
             raise ValueError(f'Expected word guidance with shape {expected}')
