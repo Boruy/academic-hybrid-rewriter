@@ -1,7 +1,7 @@
 ---
 theme: default
 title: LexiFAR | CS 1675 Final Presentation
-layout: none
+layout: editorial
 colorSchema: light
 canvasWidth: 1120
 aspectRatio: 16/9
@@ -13,15 +13,16 @@ transition: fade
 <div class="frame cover">
   <div class="cover-copy">
     <p class="eyebrow">CS 1675 / PROJECT PRESENTATION IV</p>
-    <h1>LexiFAR</h1>
+    <h1>Lexi<span>FAR</span></h1>
     <p class="cover-sub">Learning to revise<br>academic sentences</p>
     <p class="team">Borui Ning · Lichen Wang<br>Haoxiang Ning · Lingfeng Lu</p>
   </div>
   <div class="cover-art">
-    <p class="eyebrow">ILLUSTRATIVE EDIT</p>
-    <div class="cover-line">We <span :class="{ 'cover-delete': $clicks >= 1 }">get</span> access to<br>7,000 records.</div>
-    <div v-click="1" class="edit-arrow">↓</div>
-    <div v-click="2" class="cover-line">We <ins>gain</ins> access to<br>7,000 records.</div>
+    <div class="manuscript">
+      <p class="eyebrow">ILLUSTRATIVE EDIT</p>
+      <div class="proof">We <span class="proof-word" :class="{ struck: $clicks >= 1 }">get<span v-click="2" class="insertion">gain</span></span> access to<br><em>7,000</em> records.</div>
+      <div class="proof-lines" aria-hidden="true"></div>
+    </div>
   </div>
 </div>
 
@@ -34,7 +35,7 @@ This sentence is an illustration of the task. The measured results come later.
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
@@ -59,12 +60,12 @@ Sentence pair is illustrative. The copy baseline is the evaluator's actual compa
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
   <p class="eyebrow">DATA</p>
-  <h1>Training grew while both evaluation splits stayed fixed</h1>
+  <h1>More training pairs, fixed evaluation splits</h1>
   <div class="data-layout">
     <section>
       <h2>Sentence training pairs</h2>
@@ -93,7 +94,7 @@ Source: Dataset Card, Author revision expansion, and the local v3 manifest. The 
 -->
 
 ---
-layout: none
+layout: editorial
 clicks: 8
 ---
 
@@ -121,7 +122,7 @@ Source: LexiFAR Architecture, Architecture and loss. The paths illustrate the co
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
@@ -157,7 +158,7 @@ Source: LexiFAR Architecture and six_layer.py.
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
@@ -200,7 +201,7 @@ Source: LexiFAR Architecture and rnn-transformer result.json.
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
@@ -236,12 +237,12 @@ The sentence and edit are illustrative. Source: span_edits.py and LexiFAR Archit
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
   <p class="eyebrow">DIFFICULTIES</p>
-  <h1>Generation errors changed how we designed the model</h1>
+  <h1>Three failures shaped the edit decoder</h1>
   <div class="history">
     <div><b>Early generation</b><span>Outputs repeated punctuation and changed quantities.</span><strong v-click="1">Rescale input embeddings and add a source-copy head.</strong></div>
     <div v-click="2"><b>Subword rewrites</b><span>Outputs could break words and miss small grammatical changes.</span><strong>Decode whole-word edits and preserve unselected text.</strong></div>
@@ -262,7 +263,7 @@ Source: Project Overview, historical error analysis, and Week 13 presentation.
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
@@ -288,7 +289,7 @@ layout: none
     </div>
     <div class="results-axis" aria-hidden="true"><span></span><div><span>0.790</span><span>0.800</span><span>0.810</span><span>0.820</span><span>0.830</span></div><span></span></div>
   </div>
-  <p v-click="4" class="callout">The FFN controls slightly lead their Transformer counterparts on this split. Held-out test evaluation for the current model is pending.</p>
+  <p v-click="4" class="callout">Copy leads the default model by 0.0244 ROUGE-L on validation. Both FFN controls narrowly lead their Transformer counterparts.</p>
   <div class="folio">09</div>
 </div>
 
@@ -303,12 +304,12 @@ Sources: each saved ablation's evaluation/validation-194/metrics.json and result
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
   <p class="eyebrow">ERROR ANALYSIS / RNN + TRANSFORMER</p>
-  <h1>The model missed a small but necessary edit</h1>
+  <h1>A missed preposition, an extra deletion</h1>
   <div class="editor compact">
     <div class="editor-row"><span class="label">SOURCE</span><span>… incorporate the style information of words <mark>in</mark> LayoutLM.</span></div>
     <div v-click="1" class="editor-row"><span class="label">REFERENCE</span><span>… incorporate the style information of words <ins>into</ins> LayoutLM.</span></div>
@@ -331,7 +332,7 @@ Source: frozen IteraTeR validation example 00a677997fbda9ac and rnn-transformer 
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
@@ -362,7 +363,7 @@ Sources: rnn-transformer result.json, Dataset Card and LexiFAR Training Guide.
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame dark close">
@@ -370,7 +371,7 @@ layout: none
   <h1>Choosing the right edit remains the bottleneck</h1>
   <div class="lessons">
     <p v-click="1">Whole-word operations make edits easier to inspect and keep unselected text intact.</p>
-    <p v-click="2">The copy baseline and edit-position audit tell us more together than either metric alone.</p>
+    <p v-click="2">Copying scored highest on validation. The edit audit shows which changes the model missed.</p>
     <p v-click="3">A style improvement needs evidence from independent judgments of formality and meaning.</p>
   </div>
   <div class="close-bottom"><strong>Questions?</strong><a href="https://github.com/Boruy/academic-hybrid-rewriter">Project repository ↗</a></div>
@@ -387,7 +388,7 @@ Open the appendix if asked about source copying, the three edit operations or th
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">
@@ -420,7 +421,7 @@ Source: LexiFAR Architecture and span_edits.py.
 -->
 
 ---
-layout: none
+layout: editorial
 ---
 
 <div class="frame">

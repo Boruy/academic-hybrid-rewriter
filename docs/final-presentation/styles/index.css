@@ -1,12 +1,12 @@
-.slidev-layout .frame {
-  --paper: #f7f6ef;
-  --ink: #102b29;
-  --muted: #4d655e;
-  --line: #ccd8ce;
-  --green: #14614a;
-  --mint: #ccead7;
-  --warm: #f2d8c8;
-  --violet: #d9d9f3;
+.lexifar-talk .frame {
+  --paper: #faf5ea;
+  --ink: #30212a;
+  --muted: #6c6060;
+  --line: #d9cfc4;
+  --green: #8a3044;
+  --mint: #cfe8da;
+  --warm: #f3d2bf;
+  --violet: #e2def5;
   position: absolute;
   inset: 0;
   padding: 51px 65px 47px;
@@ -14,32 +14,33 @@
   box-sizing: border-box;
   background: var(--paper);
   color: var(--ink);
-  font-family: "Segoe UI", system-ui, sans-serif;
+  font-family: "Inter", "Segoe UI", system-ui, sans-serif;
   font-size: 22px;
   line-height: 1.36;
 }
 
-.slidev-layout .frame :is(h1, h2, p, dl, dd, ol, ul) {
+.lexifar-talk .frame :is(h1, h2, p, dl, dd, ol, ul) {
   margin: 0;
 }
 
-.slidev-layout .frame h1 {
+.lexifar-talk .frame h1 {
   color: inherit;
-  font-size: 40px;
-  line-height: 1.12;
-  font-weight: 750;
+  font-family: "Baskervville", Georgia, serif;
+  font-size: 45px;
+  line-height: 1.08;
+  font-weight: 500;
   letter-spacing: -0.042em;
 }
 
-.slidev-layout .frame h2 {
+.lexifar-talk .frame h2 {
   color: inherit;
   font-size: 23px;
   font-weight: 700;
   line-height: 1.2;
 }
 
-.slidev-layout .frame .eyebrow,
-.slidev-layout .frame .label {
+.lexifar-talk .frame .eyebrow,
+.lexifar-talk .frame .label {
   color: var(--green);
   font-size: 13px;
   line-height: 1.25;
@@ -47,23 +48,26 @@
   letter-spacing: 0.135em;
 }
 
-.slidev-layout .frame .eyebrow {
-  margin-bottom: 14px;
+.lexifar-talk .frame .eyebrow {
+  margin-bottom: 15px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
-.slidev-layout .frame .lead {
+.lexifar-talk .frame .lead {
   margin-top: 13px;
   color: var(--muted);
   font-size: 21px;
 }
 
-.slidev-layout .frame .small {
+.lexifar-talk .frame .small {
   margin-top: 12px;
   color: var(--muted);
   font-size: 16px;
 }
 
-.slidev-layout .frame .folio {
+.lexifar-talk .frame .folio {
   position: absolute;
   right: 65px;
   bottom: 27px;
@@ -73,7 +77,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.slidev-layout .frame .callout {
+.lexifar-talk .frame .callout {
   margin-top: 26px;
   padding: 12px 0 12px 19px;
   border-left: 4px solid var(--green);
@@ -82,124 +86,133 @@
   font-weight: 650;
 }
 
-.slidev-layout .frame :is(ins, del, mark, .focus-word, .cover-delete) {
+.lexifar-talk .frame :is(ins, del, mark, .focus-word, .cover-delete) {
   padding: 0.03em 0.15em 0.1em;
   border-radius: 0.12em;
 }
 
-.slidev-layout .frame :is(ins, .focus-word) {
+.lexifar-talk .frame :is(ins, .focus-word) {
   color: #104c39;
   background: var(--mint);
   text-decoration: none;
 }
 
-.slidev-layout .frame .protected {
+.lexifar-talk .frame .protected {
   font-weight: 750;
   text-decoration: underline;
   text-decoration-color: #65a78b;
   text-underline-offset: 0.15em;
 }
 
-.slidev-layout .frame :is(del, .cover-delete) {
+.lexifar-talk .frame :is(del, .cover-delete) {
   color: #813c2e;
   background: var(--warm);
   text-decoration: line-through;
 }
 
-.slidev-layout .frame mark {
+.lexifar-talk .frame mark {
   color: #65481e;
   background: #f2e6ba;
 }
 
-.slidev-layout .frame a {
+.lexifar-talk .frame a {
   color: var(--green);
   text-decoration: underline;
   text-underline-offset: 0.15em;
 }
 
-.slidev-layout .frame .slidev-vclick-target {
+.lexifar-talk .frame .slidev-vclick-target {
   transition: opacity 340ms ease, transform 340ms ease;
 }
 
-.slidev-layout .frame .slidev-vclick-hidden {
+.lexifar-talk .frame .slidev-vclick-hidden {
   transform: translateY(10px);
 }
 
-.slidev-layout .frame.dark {
-  --ink: #f2f7ed;
-  --green: #9fe5b7;
-  --muted: #b0c8c2;
-  --line: #49645e;
-  --paper: #102c29;
+.lexifar-talk .frame.dark {
+  --ink: #fff2dc;
+  --green: #ffc3a6;
+  --muted: #dfcfce;
+  --line: #765865;
+  --paper: #30232f;
+}
+
+.lexifar-talk .frame .eyebrow::before {
+  content: "";
+  width: 30px;
+  height: 2px;
+  background: currentColor;
+}
+
+.lexifar-talk .frame .folio {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: Consolas, monospace;
+}
+
+.lexifar-talk .folio::before {
+  content: "";
+  width: 54px;
+  height: 1px;
+  background: var(--line);
 }
 
 /* Cover */
-.slidev-layout .cover {
+.lexifar-talk .cover {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 0;
+  grid-template-columns: 52% 48%;
+  align-items: center;
+  padding: 48px 65px;
+  background: radial-gradient(ellipse at 97% 24%, #904352 0%, transparent 51%),
+              linear-gradient(120deg, #361f31, #602838 74%);
+  color: #fff3dc;
 }
 
-.slidev-layout .cover-copy {
-  align-self: center;
-  padding: 54px 20px 54px 65px;
+.lexifar-talk .cover-copy { position: relative; z-index: 1; }
+.lexifar-talk .cover-copy .eyebrow { color: #ffc7a1; }
+.lexifar-talk .cover h1 {
+  margin: 35px 0 9px;
+  font: normal 118px/.98 Georgia, serif;
+  letter-spacing: -.088em;
 }
-
-.slidev-layout .cover h1 {
-  margin: 35px 0 12px;
-  font-size: 112px;
-  letter-spacing: -0.09em;
+.lexifar-talk .cover h1 span { font-style: italic; color: #ffcdac; }
+.lexifar-talk .cover-sub { font-size: 34px; line-height: 1.15; letter-spacing: -.035em; }
+.lexifar-talk .cover .team { margin-top: 54px; color: #e5cbc7; font-size: 18px; line-height: 1.55; }
+.lexifar-talk .cover-art { position: relative; padding: 22px 11px; }
+.lexifar-talk .manuscript {
+  position: relative;
+  padding: 37px 32px 34px;
+  transform: rotate(-4deg);
+  background: #fff7e6;
+  color: #35202b;
+  box-shadow: 8px 10px 0 #e0b8a4, 15px 19px 0 #bc897b, 18px 29px 45px #2a122b66;
 }
-
-.slidev-layout .cover .cover-sub {
-  font-size: 37px;
-  font-weight: 570;
-  line-height: 1.13;
-  letter-spacing: -0.035em;
+.lexifar-talk .manuscript .eyebrow { padding-bottom: 21px; border-bottom: 1px solid #cab9a8; color: #844053; }
+.lexifar-talk .proof { margin: 69px 0 35px; font: 38px/1.28 Georgia, serif; letter-spacing: -.042em; }
+.lexifar-talk .proof em { font-style: normal; }
+.lexifar-talk .proof-word { position: relative; }
+.lexifar-talk .proof-word.struck { text-decoration: line-through 3px #ae4650; }
+.lexifar-talk .insertion {
+  position: absolute; bottom: 96%; left: 0;
+  font: italic 34px/1 Georgia, serif;
+  color: #934152;
+  transform: rotate(-9deg);
 }
-
-.slidev-layout .cover .team {
-  margin-top: 52px;
-  color: var(--muted);
-  font-size: 20px;
-  line-height: 1.55;
-}
-
-.slidev-layout .cover-art {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 50px 42px 50px 49px;
-  background: #12342e;
-  color: #f2f7ed;
-}
-
-.slidev-layout .cover-art .eyebrow {
-  margin-bottom: 24px;
-  color: #a9dfbb;
-}
-
-.slidev-layout .cover-art .cover-line {
-  border-top: 1px solid #56756b;
-  padding: 19px 0 13px;
-  font-size: 36px;
-  line-height: 1.32;
-  letter-spacing: -0.02em;
-}
-
-.slidev-layout .cover-art .edit-arrow {
-  padding: 2px 0 12px;
-  color: #a9dfbb;
-  font-size: 30px;
+.lexifar-talk .insertion::after { content: "⌃"; position: absolute; left: 10px; top: 86%; font: 16px Georgia, serif; }
+.lexifar-talk .proof-lines {
+  width: 72%; height: 25px;
+  background: linear-gradient(#dfd0bd, #dfd0bd) left top/100% 1px no-repeat,
+              linear-gradient(#dfd0bd, #dfd0bd) left bottom/64% 1px no-repeat;
 }
 
 /* Live text and data */
-.slidev-layout .frame .editor {
+.lexifar-talk .frame .editor {
   margin-top: 33px;
   border-top: 1px solid var(--line);
 }
 
-.slidev-layout .frame .editor-row {
+.lexifar-talk .frame .editor-row {
   display: grid;
   grid-template-columns: 150px 1fr;
   align-items: center;
@@ -209,21 +222,21 @@
   font-size: 25px;
 }
 
-.slidev-layout .frame .editor.compact .editor-row {
+.lexifar-talk .frame .editor.compact .editor-row {
   min-height: 64px;
   font-size: 22px;
 }
 
-.slidev-layout .frame .data-layout,
-.slidev-layout .frame .train-layout,
-.slidev-layout .frame .appendix-grid {
+.lexifar-talk .frame .data-layout,
+.lexifar-talk .frame .train-layout,
+.lexifar-talk .frame .appendix-grid {
   display: grid;
   grid-template-columns: 1.13fr 1fr;
   gap: 48px;
   margin-top: 39px;
 }
 
-.slidev-layout .frame .ledger-row {
+.lexifar-talk .frame .ledger-row {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
@@ -233,23 +246,24 @@
   font-size: 19px;
 }
 
-.slidev-layout .frame .ledger-row strong {
+.lexifar-talk .frame .ledger-row strong {
   font-size: 25px;
   font-variant-numeric: tabular-nums;
 }
 
-.slidev-layout .frame .ledger-row.total {
+.lexifar-talk .frame .ledger-row.total {
   color: var(--green);
   border-color: var(--green);
   font-weight: 700;
 }
 
-.slidev-layout .frame .holdouts {
+.lexifar-talk .frame .holdouts {
   padding: 22px 25px;
-  background: #e7efe5;
+  border-top: 3px solid var(--green);
+  background: #f1e1d5;
 }
 
-.slidev-layout .frame .holdout {
+.lexifar-talk .frame .holdout {
   display: flex;
   align-items: center;
   gap: 22px;
@@ -258,20 +272,20 @@
   font-size: 21px;
 }
 
-.slidev-layout .frame .holdout strong {
+.lexifar-talk .frame .holdout strong {
   min-width: 71px;
-  font-size: 49px;
+  font: 52px/1 Georgia, serif;
   color: var(--green);
   letter-spacing: -0.05em;
 }
 
-.slidev-layout .frame .holdout small,
-.slidev-layout .frame .guide-streams small {
+.lexifar-talk .frame .holdout small,
+.lexifar-talk .frame .guide-streams small {
   color: var(--muted);
   font-size: 16px;
 }
 
-.slidev-layout .frame .guide-layout {
+.lexifar-talk .frame .guide-layout {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 55px;
@@ -279,18 +293,18 @@
   margin-top: 34px;
 }
 
-.slidev-layout .frame .guide-sentence div {
+.lexifar-talk .frame .guide-sentence div {
   margin: 7px 0 11px;
   font-size: 39px;
   letter-spacing: -0.035em;
 }
 
-.slidev-layout .frame .guide-sentence p {
+.lexifar-talk .frame .guide-sentence p {
   color: var(--muted);
   font-size: 18px;
 }
 
-.slidev-layout .frame .probabilities > div {
+.lexifar-talk .frame .probabilities > div {
   display: grid;
   grid-template-columns: 79px 1fr 46px;
   align-items: center;
@@ -300,7 +314,7 @@
   font-size: 18px;
 }
 
-.slidev-layout .frame .probabilities i {
+.lexifar-talk .frame .probabilities i {
   display: block;
   width: var(--prob);
   height: 13px;
@@ -309,62 +323,62 @@
   transition: transform 475ms ease 90ms;
 }
 
-.slidev-layout .frame .slidev-vclick-hidden i {
+.lexifar-talk .frame .slidev-vclick-hidden i {
   transform: scaleX(0);
 }
 
-.slidev-layout .frame .guide-streams {
+.lexifar-talk .frame .guide-streams {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 28px;
   margin-top: 33px;
 }
 
-.slidev-layout .frame .guide-streams > div {
+.lexifar-talk .frame .guide-streams > div {
   border-top: 2px solid var(--green);
   padding: 13px 0 0;
 }
 
-.slidev-layout .frame .guide-streams p {
+.lexifar-talk .frame .guide-streams p {
   margin-top: 8px;
   font-size: 24px;
   color: var(--green);
 }
 
 /* Joint training and edit playback */
-.slidev-layout .frame .batch {
+.lexifar-talk .frame .batch {
   display: grid;
   grid-template-columns: 8fr 6fr 2fr;
   margin-top: 13px;
 }
 
-.slidev-layout .frame .batch span {
+.lexifar-talk .frame .batch span {
   padding: 8px 6px;
   text-align: center;
   font-size: 18px;
   font-weight: 700;
 }
 
-.slidev-layout .frame .batch .real { background: var(--mint); }
-.slidev-layout .frame .batch .synthetic { background: var(--violet); }
-.slidev-layout .frame .batch .grammar { background: var(--warm); }
+.lexifar-talk .frame .batch .real { background: var(--mint); }
+.lexifar-talk .frame .batch .synthetic { background: var(--violet); }
+.lexifar-talk .frame .batch .grammar { background: var(--warm); }
 
-.slidev-layout .frame .training-example {
+.lexifar-talk .frame .training-example {
   display: grid;
   gap: 7px;
   margin-top: 25px;
 }
 
-.slidev-layout .frame .training-example code {
+.lexifar-talk .frame .training-example code {
   color: var(--ink);
   font-size: 20px;
 }
 
-.slidev-layout .frame .training-example code + .label {
+.lexifar-talk .frame .training-example code + .label {
   margin-top: 5px;
 }
 
-.slidev-layout .frame .loss-list > div {
+.lexifar-talk .frame .loss-list > div {
   display: grid;
   grid-template-columns: 70px 1fr;
   align-items: center;
@@ -373,44 +387,44 @@
   font-size: 19px;
 }
 
-.slidev-layout .frame .loss-list b {
+.lexifar-talk .frame .loss-list b {
   color: var(--green);
   font-size: 25px;
   font-variant-numeric: tabular-nums;
 }
 
-.slidev-layout .frame .word-tape {
+.lexifar-talk .frame .word-tape {
   display: flex;
   gap: 9px;
   margin: 31px 0 19px;
 }
 
-.slidev-layout .frame .word-tape div {
+.lexifar-talk .frame .word-tape div {
   display: grid;
   min-width: 80px;
   padding: 7px 16px 10px;
-  background: #e8eee5;
+  background: #eee5da;
   border-bottom: 3px solid transparent;
   font-size: 26px;
   transition: background 260ms ease, border-color 260ms ease;
 }
 
-.slidev-layout .frame .word-tape small {
+.lexifar-talk .frame .word-tape small {
   color: var(--muted);
   font-size: 13px;
 }
 
-.slidev-layout .frame .word-tape .selected {
+.lexifar-talk .frame .word-tape .selected {
   background: var(--warm);
   border-color: #b65237;
 }
 
-.slidev-layout .frame .word-tape .checked {
+.lexifar-talk .frame .word-tape .checked {
   background: var(--mint);
   border-color: var(--green);
 }
 
-.slidev-layout .frame .program {
+.lexifar-talk .frame .program {
   display: flex;
   gap: 25px;
   color: var(--muted);
@@ -419,14 +433,14 @@
   letter-spacing: 0.07em;
 }
 
-.slidev-layout .frame .program b {
+.lexifar-talk .frame .program b {
   margin-left: 5px;
   color: var(--ink);
   font-size: 24px;
   letter-spacing: 0;
 }
 
-.slidev-layout .frame .rendered {
+.lexifar-talk .frame .rendered {
   margin-top: 22px;
   font-weight: 650;
   font-size: 36px;
@@ -434,11 +448,11 @@
 }
 
 /* Failure analysis and results */
-.slidev-layout .frame .history {
+.lexifar-talk .frame .history {
   margin-top: 36px;
 }
 
-.slidev-layout .frame .history > div {
+.lexifar-talk .frame .history > div {
   display: grid;
   grid-template-columns: 170px 1fr 1.15fr;
   gap: 22px;
@@ -447,16 +461,16 @@
   font-size: 19px;
 }
 
-.slidev-layout .frame .history strong {
+.lexifar-talk .frame .history strong {
   color: var(--green);
 }
 
-.slidev-layout .frame .results {
+.lexifar-talk .frame .results {
   margin-top: 24px;
   font-variant-numeric: tabular-nums;
 }
 
-.slidev-layout .frame :is(.result-row, .results-head, .results-axis) {
+.lexifar-talk .frame :is(.result-row, .results-head, .results-axis) {
   display: grid;
   grid-template-columns: 235px 1fr 176px;
   align-items: center;
@@ -464,36 +478,36 @@
   padding: 0 10px;
 }
 
-.slidev-layout .frame .results-head {
+.lexifar-talk .frame .results-head {
   padding-bottom: 9px;
   color: var(--muted);
   font-size: 15px;
   font-weight: 750;
 }
 
-.slidev-layout .frame .result-row {
+.lexifar-talk .frame .result-row {
   min-height: 43px;
   border-top: 1px solid var(--line);
   font-size: 18px;
 }
 
-.slidev-layout .frame .result-row.main-result {
-  background: #dcefe1;
-  color: #174b38;
+.lexifar-talk .frame .result-row.main-result {
+  background: #eddad9;
+  color: #69283a;
 }
 
-.slidev-layout .frame .result-row.baseline {
+.lexifar-talk .frame .result-row.baseline {
   color: #813c2e;
 }
 
-.slidev-layout .frame .dot-track {
+.lexifar-talk .frame .dot-track {
   position: relative;
   height: 18px;
-  background: repeating-linear-gradient(to right, #c9d3cc 0 1px, transparent 1px 25%);
-  border-right: 1px solid #c9d3cc;
+  background: repeating-linear-gradient(to right, #c7bcb4 0 1px, transparent 1px 25%);
+  border-right: 1px solid #c7bcb4;
 }
 
-.slidev-layout .frame .dot-track > span {
+.lexifar-talk .frame .dot-track > span {
   position: absolute;
   display: flex;
   align-items: center;
@@ -506,7 +520,7 @@
   line-height: 1;
 }
 
-.slidev-layout .frame .dot-track > span::before {
+.lexifar-talk .frame .dot-track > span::before {
   content: "";
   width: 10px;
   height: 10px;
@@ -514,70 +528,71 @@
   background: currentColor;
 }
 
-.slidev-layout .frame .slidev-vclick-hidden .dot-track > span {
+.lexifar-talk .frame .slidev-vclick-hidden .dot-track > span {
   left: 0;
 }
 
-.slidev-layout .frame .results-axis {
+.lexifar-talk .frame .results-axis {
   padding-top: 6px;
   border-top: 1px solid var(--line);
   font-size: 12px;
   color: var(--muted);
 }
 
-.slidev-layout .frame .results-axis div {
+.lexifar-talk .frame .results-axis div {
   display: flex;
   justify-content: space-between;
   margin: 0 -16px;
 }
 
-.slidev-layout .frame .results + .callout {
+.lexifar-talk .frame .results + .callout {
   margin-top: 18px;
 }
 
-.slidev-layout .frame .audit {
+.lexifar-talk .frame .audit {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 24px;
   margin-top: 30px;
 }
 
-.slidev-layout .frame .audit > div {
+.lexifar-talk .frame .audit > div {
   display: grid;
-  padding: 10px 0 0;
+  padding: 16px 19px;
   border-top: 2px solid var(--green);
+  background: #f2e8dc;
 }
 
-.slidev-layout .frame .audit strong {
+.lexifar-talk .frame .audit strong {
   color: var(--green);
-  font-size: 42px;
+  font: 47px/1.2 Georgia, serif;
   letter-spacing: -0.055em;
   font-variant-numeric: tabular-nums;
 }
 
-.slidev-layout .frame .audit span {
+.lexifar-talk .frame .audit span {
   color: var(--muted);
   font-size: 17px;
 }
 
-.slidev-layout .frame .reproduce {
+.lexifar-talk .frame .reproduce {
   margin-top: 27px;
   padding-left: 29px;
   font-size: 21px;
 }
 
-.slidev-layout .frame .reproduce li {
+.lexifar-talk .frame .reproduce li {
   margin: 12px 0;
   padding-left: 7px;
 }
 
 /* Closing and references */
-.slidev-layout .close h1 {
-  max-width: 880px;
-  font-size: 58px;
+.lexifar-talk .close h1 {
+  max-width: 840px;
+  font-size: 61px;
 }
 
-.slidev-layout .close .lessons {
+.lexifar-talk .close .lessons {
   display: grid;
   gap: 15px;
   max-width: 890px;
@@ -586,48 +601,48 @@
   font-size: 23px;
 }
 
-.slidev-layout .close .lessons p {
+.lexifar-talk .close .lessons p {
   padding-top: 10px;
   border-top: 1px solid var(--line);
 }
 
-.slidev-layout .close .close-bottom {
+.lexifar-talk .close .close-bottom {
   display: flex;
   gap: 30px;
   align-items: baseline;
   margin-top: 38px;
 }
 
-.slidev-layout .close .close-bottom strong {
+.lexifar-talk .close .close-bottom strong {
   font-size: 34px;
 }
 
-.slidev-layout .close .close-bottom a {
+.lexifar-talk .close .close-bottom a {
   font-size: 18px;
 }
 
-.slidev-layout .frame .appendix-grid {
+.lexifar-talk .frame .appendix-grid {
   gap: 35px;
   font-size: 20px;
 }
 
-.slidev-layout .frame .appendix-grid section > p {
+.lexifar-talk .frame .appendix-grid section > p {
   margin-top: 14px;
 }
 
-.slidev-layout .frame :is(.reference-list, .operation-list) {
+.lexifar-talk .frame :is(.reference-list, .operation-list) {
   margin-top: 17px;
 }
 
-.slidev-layout .frame .reference-list {
+.lexifar-talk .frame .reference-list {
   padding-left: 23px;
 }
 
-.slidev-layout .frame .reference-list li {
+.lexifar-talk .frame .reference-list li {
   margin-bottom: 11px;
 }
 
-.slidev-layout .frame .operation-list > div {
+.lexifar-talk .frame .operation-list > div {
   display: grid;
   grid-template-columns: 98px 1fr;
   gap: 11px;
@@ -636,19 +651,19 @@
   font-size: 17px;
 }
 
-.slidev-layout .frame .operation-list.team-list > div {
+.lexifar-talk .frame .operation-list.team-list > div {
   grid-template-columns: 139px 1fr;
 }
 
-.slidev-layout .frame .operation-list dt {
+.lexifar-talk .frame .operation-list dt {
   font-weight: 750;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .slidev-layout .frame .slidev-vclick-target,
-  .slidev-layout .frame .word-tape div,
-  .slidev-layout .frame .probabilities i,
-  .slidev-layout .frame .dot-track > span {
+  .lexifar-talk .frame .slidev-vclick-target,
+  .lexifar-talk .frame .word-tape div,
+  .lexifar-talk .frame .probabilities i,
+  .lexifar-talk .frame .dot-track > span {
     transition: none;
   }
 }
