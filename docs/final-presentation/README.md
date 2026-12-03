@@ -14,6 +14,8 @@ npm.cmd run dev
 
 Open [the audience view](http://localhost:3030/) and [the presenter view](http://localhost:3030/presenter) in separate windows. Use the right arrow or Space to advance animations and the left arrow to rewind. Check the click sequence and slide layout in presenter mode before class.
 
+On slide 4, advance eight times to follow one source representation through six blocks, then through feature fusion and edit rendering. Each advance sends a pulse along the active connection. Step back and advance again to replay a transfer. The layer colors and caption also record each step for reduced-motion displays and still exports.
+
 With pnpm, use `pnpm.cmd install` and `pnpm.cmd run dev` from the same directory.
 
 To build a browser version, run `npm.cmd run build` from this directory. It writes to the ignored project output directory. Serve that directory over HTTP when presenting the build.

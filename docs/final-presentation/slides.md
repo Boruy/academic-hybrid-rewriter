@@ -94,38 +94,30 @@ Source: Dataset Card, Author revision expansion, and the local v3 manifest. The 
 
 ---
 layout: none
+clicks: 8
 ---
 
-<div class="frame dark model">
-  <p class="eyebrow">MODEL</p>
-  <h1>Six causal blocks, four prediction stages</h1>
-  <p class="lead">A sentence prefix enters a model trained from random weights.</p>
-  <div class="model-input">Token + position + segment embeddings</div>
-  <div class="model-flow">
-    <div v-click="1" class="stage recurrent" :class="{ current: $clicks === 1 }"><small>LAYER 1</small><b>tanh RNN</b><span>P1 · edit location</span></div>
-    <div v-click="2" class="guide-arrow"><small>E1</small>→</div>
-    <div v-click="2" class="stage recurrent" :class="{ current: $clicks === 2 }"><small>LAYER 2</small><b>tanh RNN</b><span>P2 · word choice</span></div>
-    <div v-click="3" class="guide-arrow"><small>E2</small>→</div>
-    <div v-click="3" class="stage attention" :class="{ current: $clicks === 3 }"><small>LAYERS 3–4</small><b>Transformer ×2</b><span>P3 · auxiliary rewrite</span></div>
-    <div v-click="4" class="guide-arrow"><small>E3</small>→</div>
-    <div v-click="4" class="stage state-space" :class="{ current: $clicks === 4 }"><small>LAYERS 5–6</small><b>Mamba ×2</b><span>F4 · deep features</span></div>
-  </div>
-  <div v-click="5" class="fusion">
-    <div class="fusion-rail"><span>F1</span><span>F2</span><span>F3</span><span>F4</span></div>
-    <div class="fusion-out"><span>Concatenate and project</span><strong>P4 · edit program</strong></div>
-  </div>
+<div class="frame dark">
+  <p class="eyebrow">MODEL / FORWARD PASS</p>
+  <h1>How one word travels through LexiFAR</h1>
+  <p class="lead">Follow the representation of “get” in an illustrative rewrite.</p>
+  <ForwardPass :step="$clicks" />
   <div class="folio">04</div>
 </div>
 
 <!--
 Borui Ning · 80 seconds
 
-[click] RNN 1 reads left to right and P1 locates likely edits.
-[click] E1 feeds the second RNN, where P2 refines replacement scores.
-[click] Two Transformer blocks use causal self-attention. P3 predicts the reference as an auxiliary task and sends a third word guide.
-[click] The two Mamba blocks continue sequence mixing through a selective state-space recurrence.
-[click] F1–F4 are per-position projections. P4 concatenates them, projects back to model width and mixes vocabulary generation and source copying. Only P4 supplies the final edit program.
-Source: LexiFAR Architecture, Architecture and loss, and six_layer.py. Appendix covers guide and copy details.
+The source stays in the prefix. Follow its hidden representation as you advance.
+[click] RNN 1 reads left to right. P1 identifies a possible edit.
+[click] E1 carries location and replacement information to RNN 2. P2 refines word choice.
+[click] Follow E2 into causal self-attention.
+[click] The second Transformer gives F3. P3 also learns an auxiliary sentence target.
+[click] E3 guides the input to the first Mamba block.
+[click] The second Mamba block yields the deepest readout, F4.
+[click] Trace all four violet paths together. The projection fuses features at each position.
+[click] The head mixes vocabulary and source-copy probabilities. In this authored example the renderer applies [1, 2) with the payload “ gain”. The quantity stays intact.
+Source: LexiFAR Architecture, Architecture and loss. The paths illustrate the computation rather than measured activations.
 -->
 
 ---
