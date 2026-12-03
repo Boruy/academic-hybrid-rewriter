@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { useSlideContext } from '@slidev/client/context'
+import { useSlideContext } from '@slidev/client/context.ts'
 
 const props = defineProps({ step: { type: Number, default: 0 } })
 const layers = ['tanh RNN', 'tanh RNN', 'Transformer', 'Transformer', 'Mamba', 'Mamba']
