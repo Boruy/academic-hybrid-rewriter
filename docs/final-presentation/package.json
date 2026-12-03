@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "slidev --port 3030",
-    "build": "slidev build --out ../../output/lexifar-final/site"
+    "build": "slidev build --base ./ --router-mode hash --without-notes --out ../../output/lexifar-final/site"
   },
   "devDependencies": {
     "@slidev/cli": "53.2.1",

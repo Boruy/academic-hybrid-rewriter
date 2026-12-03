@@ -20,7 +20,7 @@ For rehearsal, start at click 0 and check that the source becomes 11 byte-level 
 
 With pnpm, use `pnpm.cmd install` and `pnpm.cmd run dev` from the same directory.
 
-To build a browser version, run `npm.cmd run build` from this directory. It writes to the ignored project output directory. Serve that directory over HTTP when presenting the build.
+To build a browser version, run `npm.cmd run build` from this directory. It writes to the ignored project output directory. Serve that directory over HTTP when presenting the build. The audience build omits presenter notes and uses relative assets and hash routes for hosting under a subdirectory. Append `#/4` to the site URL to open the model animation directly.
 
 ## Export a PowerPoint backup
 
