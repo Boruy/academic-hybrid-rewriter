@@ -6,7 +6,7 @@
 
 **LexiFAR** (Lexically Guided Feature Fusion for Academic Rewriting) revises English research sentences. A shared word edit module passes edit locations and probability-weighted replacement vectors between stages. Features from all four stages fuse into a single rewritten sentence. See the [LexiFAR architecture](docs/LexiFAR_Architecture.md).
 
-The default backbone has **2 unidirectional tanh RNN + 2 Transformer + 2 Mamba** sequence blocks and trains from scratch with a training-only tokenizer. LSTM remains available for earlier checkpoints and an explicit recurrent comparison, alongside a middle self-attention ablation. [LexiFAR model and training](docs/LexiFAR_Training.md#compare-lstm-and-tanh-rnn-front-ends)
+The default backbone has **2 unidirectional tanh RNN + 2 Transformer + 2 Mamba** sequence blocks and trains from scratch with a training-only tokenizer. LSTM remains available for earlier checkpoints and an explicit recurrent comparison, alongside a middle self-attention ablation. [Current model](docs/LexiFAR_Training.md#current-model)
 
 This repository contains the datasets and their provenance, the six-layer model, training and full-split evaluation code, and the supporting configuration and checks. Checkpoints, prediction files and generated reports stay local in ignored directories. Historical baseline implementations, presentations and report pipelines have been removed.
 
@@ -41,11 +41,11 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 ## Train the current checkpoint
 
-The current recipe trains v8 from random weights on the v3 author revision dataset. The local v3 build contains 10,264 real and 12,000 synthetic training pairs. The recipe doubles the P4 loss weight on inserted and replacement text and selects the weights with the lowest P4 validation loss. [Complete v8 + v3 PowerShell workflow](docs/LexiFAR_Training.md#train-on-the-author-revision-expansion)
+The current recipe trains v8 with self-conditioned word guidance from random weights on the v3 author revision dataset. The local v3 build contains 10,264 real and 12,000 synthetic training pairs. The recipe doubles the P4 loss weight on inserted and replacement text and selects the weights with the lowest P4 validation loss. [Current training command](docs/LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
 
 ## Rewrite and evaluate with the selected checkpoint
 
-Use the checkpoint under `runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best`. Training exports all 98 validation predictions. After selecting the checkpoint, evaluate all 87 test sentences. [Single-sentence command](docs/LexiFAR_Architecture.md#generate-a-final-rewrite) ? [Full test command](docs/LexiFAR_Training.md#evaluate-the-entire-split)
+Use the checkpoint under `runs/six_layer_joint_v8_v3_word_guidance/self-conditioned`. Training selects it on the 98 validation pairs. Use the selected checkpoint to evaluate all 87 frozen test pairs. [Single-sentence command](docs/LexiFAR_Architecture.md#generate-a-final-rewrite) · [Full test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
 
 The evaluator writes these files under `evaluation/validation-194/` or `evaluation/test-194/`.
 

@@ -36,13 +36,13 @@ The supervised program aligns the source and reference at these unit boundaries.
 
 ## Generate a final rewrite
 
-Run this from an installed checkout after training the current checkpoint. Adjust the first `Set-Location` if your checkout is elsewhere. [Environment setup](Environment_Setup.md) · [Complete v8 + v3 training workflow](LexiFAR_Training.md#train-on-the-author-revision-expansion)
+Run this from an installed checkout after training the current checkpoint. Adjust the first `Set-Location` if your checkout is elsewhere. [Environment setup](Environment_Setup.md) · [Current training command](LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
 
 ```powershell
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best'
+    $checkpoint = 'runs/six_layer_joint_v8_v3_word_guidance/self-conditioned'
     $sentence = 'The proposed method gets better results than the baseline.'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw 'Complete the current v8 training workflow before rewriting.'
@@ -56,7 +56,7 @@ Joint checkpoints record the stage layout, feature fusion, replacement vocabular
 
 ## Test the fused rewrite
 
-The training workflow exports all 98 validation predictions. The test command evaluates all 87 real test pairs with the selected checkpoint. The CSV and JSONL align each raw prediction with the source and reference. JSONL includes token and edit diagnostics, and `metrics.json` reports final sentence metrics and a copy-input baseline. [Full test command](LexiFAR_Training.md#evaluate-the-entire-split)
+Training selects the checkpoint using all 98 validation pairs. The test command evaluates all 87 real test pairs with the selected checkpoint. The CSV and JSONL align each raw prediction with the source and reference. JSONL includes token and edit diagnostics, and `metrics.json` reports final sentence metrics and a copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
 
 To audit internal word decisions, first place distinct, independently reviewed real cases at `.cache/reviewed_word_pairs.jsonl`. Each row needs `source` and `target`. For retain cases, include `focus` and, for repeated words, `focus_start`. The result provides aggregate focused replacement accuracy, unnecessary edit rate and exact sentence accuracy. The included word corpus is training only.
 
@@ -64,7 +64,7 @@ To audit internal word decisions, first place distinct, independently reviewed r
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_academic_pairs_v3_rnn_payload_2_best'
+    $checkpoint = 'runs/six_layer_joint_v8_v3_word_guidance/self-conditioned'
     $wordTest = '.cache/reviewed_word_pairs.jsonl'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw 'Complete the current v8 training workflow before evaluating.'

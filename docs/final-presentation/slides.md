@@ -437,7 +437,7 @@ layout: editorial
       <ul class="reference-list">
         <li><a href="https://github.com/Boruy/academic-hybrid-rewriter/blob/main/docs/Dataset_Card.md">Dataset card and pinned v3 build</a></li>
         <li><a href="https://github.com/Boruy/academic-hybrid-rewriter/blob/main/docs/LexiFAR_Architecture.md">Architecture and inference</a></li>
-        <li><a href="https://github.com/Boruy/academic-hybrid-rewriter/blob/main/docs/LexiFAR_Training.md">Training, ablation and held-out test commands</a></li>
+        <li><a href="https://github.com/Boruy/academic-hybrid-rewriter/blob/main/docs/LexiFAR_Training.md">Current training and held-out test commands</a></li>
       </ul>
       <p class="small">Validation evidence: four saved checkpoints, matching frozen split, seed 42.</p>
     </section>
