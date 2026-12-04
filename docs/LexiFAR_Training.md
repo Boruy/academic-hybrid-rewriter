@@ -29,6 +29,27 @@ The completed run under `runs/six_layer_joint_v9_v4_open_vocabulary` contains th
 
 The default command starts with random weights. To train the six-layer backbone on general English first, supply local UTF-8 text with one example per line. The first phase uses next-subword cross-entropy and the v4 tokenizer. Fine-tuning starts with the resulting weights and a fresh optimizer. Whitespace-normalized case-insensitive matches to v4 held-out sentences are skipped. `result.json` records the pretraining update count and the text stream fingerprint.
 
+The v4 corpus builder prepares the revision pairs separately. For a reproducible general English input, download the [WikiText-2 training text distributed by PyTorch](https://github.com/pytorch/examples/tree/d5678bc8ac0cdd79dbd5e44d4130271018bcec4e/word_language_model/data/wikitext-2) into the local cache once. This version contains tokenized Wikipedia prose, including headings and unknown-word markers. The trainer treats each nonblank line as an example and cycles through the file as needed.
+
+```powershell
+& {
+    Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
+    $text = '.cache/general-english/train.txt'
+    $hash = '9e9fa1ad55b1c2c95b08e37dd8e653f638fac2c6de904b79e813611eefbc985f'
+    if (-not (Test-Path -LiteralPath $text)) {
+        New-Item -ItemType Directory -Force -Path '.cache/general-english' -ErrorAction Stop | Out-Null
+        $uri = 'https://api.github.com/repos/pytorch/examples/git/blobs/2d84b35af79e411d73ea7cae83c73964c6ac83b4'
+        & curl.exe -L --fail -H 'Accept: application/vnd.github.raw+json' $uri -o "$text.download"
+        if ($LASTEXITCODE -ne 0) { throw 'WikiText-2 download failed.' }
+        if ((Get-FileHash -LiteralPath "$text.download" -ErrorAction Stop).Hash -ne $hash) { throw 'WikiText-2 fingerprint mismatch.' }
+        Move-Item -LiteralPath "$text.download" -Destination $text -ErrorAction Stop
+    }
+    if ((Get-FileHash -LiteralPath $text -ErrorAction Stop).Hash -ne $hash) { throw 'The existing file differs from the WikiText-2 training text.' }
+}
+```
+
+Run both training phases with the prepared file. A failed first launch that saved only the tokenizer and configuration can reuse the same output directory.
+
 ```powershell
 Set-Location -LiteralPath 'P:\MLProject'
 & .\.venv\Scripts\python.exe scripts/train_six_layer.py `

@@ -142,6 +142,11 @@ def run(args):
         raise ValueError('replacement-loss-weight must be finite and positive')
     if args.pretrain_steps < 0 or bool(args.pretrain_steps) != bool(args.pretrain_text):
         raise ValueError('Supply --pretrain-text with positive --pretrain-steps')
+    if args.pretrain_text and not Path(args.pretrain_text).is_file():
+        raise FileNotFoundError(
+            f'Pretraining text file not found: {args.pretrain_text}. '
+            'See the pretraining section of docs/LexiFAR_Training.md to prepare it.'
+        )
     if not math.isfinite(args.edit_target_weight) or args.edit_target_weight < 1.:
         raise ValueError('edit-target-weight must be finite and at least 1')
     if not math.isfinite(args.span_payload_weight) or args.span_payload_weight < 1.:
