@@ -145,9 +145,10 @@ def main():
         else:
             command.extend([flag, str(value)])
     print(subprocess.list2cmdline(command), flush=True)
-    if not args.print_command:
-        subprocess.run(command, cwd=ROOT, check=True)
+    if args.print_command:
+        return 0
+    return subprocess.run(command, cwd=ROOT).returncode
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

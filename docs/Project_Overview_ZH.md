@@ -78,15 +78,15 @@ v3 构建生成 `.cache/academic-pairs-v3/experiment.json`，其中隐藏维度�
 
 ### 当前训练与验证
 
-当前训练命令使用三源 v4 训练开放词汇 v9。默认从随机权重开始，运行 2,000 步，种子为 42，并以 TETRA 验证集上的未加权 P4 交叉熵选检查点。可另行下载固定版本的 WikiText-2 英文训练文本，保存为 `.cache/general-english/train.txt`，先在同一主干上做 2,000 步下一个子词预测，再用 v4 句对微调。本地运行已完成预训练，保存了微调第 0 步的验证权重。微调第 1 步写入损失后，旧版控制台日志因读取错误字段而中断。可从已保存权重在新目录重新微调。[语料准备与预训练命令](LexiFAR_Training.md#pretraining-before-fine-tuning)
+当前训练命令使用三源 v4 训练开放词汇 v9。默认从随机权重开始，运行 2,000 步，种子为 42，并以 TETRA 验证集上的未加权 P4 交叉熵选检查点。通用英语预训练使用 WikiText-2 训练文本进行 2,000 步下一个子词预测。首次联合运行在微调第 1 步打印日志时中断，已保存开始微调前的预训练权重。随后从这份权重重新开始的微调已经跑完 2,000 步。第 1,500 步在 93 条 TETRA 验证样本上的 P4 交叉熵最低，为 3.0946，最终一步为 3.1205。[语料准备与预训练命令](LexiFAR_Training.md#pretraining-before-fine-tuning)
 
 ### 单句改写、测试与结果查看
 
-训练结束后，使用 `runs/six_layer_joint_v9_v4_open_vocabulary` 检查点试用词级替换、单句改写和 TETRA 测试集评估。`evaluation/test-194/` 中的 `predictions.csv`、`predictions.jsonl` 和 `metrics.json` 记录原文、参考、预测及编辑诊断，`by_source_corpus` 报告 TETRA 的结果和原样返回基线。[单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#test-the-selected-checkpoint) · [独立词级评估](LexiFAR_Architecture.md#test-the-fused-rewrite)
+微调选出的检查点保存在 `runs/six_layer_joint_v9_v4_open_vocabulary_pretrained_finetune`，可用于词级替换、单句改写及 TETRA 测试集评估。460 条测试样本待手动评估。`evaluation/test-194/` 中的 `predictions.csv`、`predictions.jsonl` 和 `metrics.json` 记录原文、参考、预测及编辑诊断，`by_source_corpus` 报告 TETRA 的结果和原样返回基线。[单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#test-the-selected-checkpoint) · [独立词级评估](LexiFAR_Architecture.md#test-the-fused-rewrite)
 
 ## 已有运行的逐条结果
 
-以下保留早期模型的运行记录。四组 RNN／LSTM 架构对照的验证结果见期末汇报一节。开放词汇 v9 待手动训练和评价。
+以下保留早期模型的运行记录。四组 RNN／LSTM 架构对照的验证结果见期末汇报一节。
 
 ### v8 的续训记录
 
@@ -166,6 +166,7 @@ v6 已保存同一检查点启用和停用引导的两份验证预测。v7 语�
 
 | 日期 | 改动 | 验证与状态 |
 | --- | --- | --- |
+| 2026-12-04 | 训练启动器直接传递训练进程的退出码，文档更新为已保存的预训练微调检查点。 | 已核对 2,000 步微调记录、最佳验证步及初始化权重指纹。已静态检查启动器与 PowerShell 命令，测试集评估待手动执行。 |
 | 2026-12-04 | 修复开放词汇微调首次打印损失时报错的问题，支持从中断运行保存的验证权重启动新的微调。 | 已静态核对字段、微调第 1 步日志与第 0 步验证权重保存路径。回归测试、重新微调和评估待手动运行。 |
 | 2026-12-04 | 补充 WikiText-2 训练文本的下载与指纹校验步骤，训练入口在创建运行目录前检查预训练文件路径。 | 已核对本地缓存与上游 Git 对象一致，共 23,767 个非空行。预训练、微调和测试待手动执行。 |
 | 2026-12-04 | 新增开放词汇 v9，用共享 KEEP/EDIT 检测替代候选词分类，并复用主干生成指定词位置的子词替换。接入可选的通用文本预训练和独立检查点。 | 静态核对模型、训练及评估入口，保留 v4 数据与历史检查点。回归测试、预训练、微调和模型评估待手动执行。 |
