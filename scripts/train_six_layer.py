@@ -17,7 +17,7 @@ def verify_corpus(config_path, config, data, manifest):
     if corpus_format:
         if hashlib.sha256(config_path.read_bytes()).hexdigest() != manifest['experiment_sha256']:
             raise ValueError('Public corpus experiment fingerprint changed')
-        expected = dict(train={'AESW', 'CASIMIR'}, validation={'Doolittle'}, test={'Doolittle', 'TETRA'})
+        expected = dict(train={'AESW', 'CASIMIR'}, validation={'TETRA'}, test={'TETRA'})
     elif manifest['generator_code_sha256'] != hashlib.sha256(
             (ROOT/'src/academic_rewriter/synthetic.py').read_bytes()).hexdigest():
         raise ValueError('Generator code changed; use a new versioned study')

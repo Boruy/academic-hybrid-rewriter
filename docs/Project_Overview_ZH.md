@@ -49,7 +49,7 @@ P4 对原文位置计算注意力，通过学习得到的权重混合复制概�
 
 万级扩充实验使用 arXivEdits 已固定指纹的上游训练对齐文件。v3 筛选相邻版本的一对一作者修订，检查数字、否定、限定词、缩写、公式和引文占位符。只读清点得到来自 434 篇论文的 9,786 对初筛修订，其中词语修订 8,331 对，标点或大小写修订 1,455 对。加上现有 491 对，编码检查前有 10,277 对真实训练样本。构建时用 v1 冻结训练集及词级、语法训练补充集拟合 BPE，核对 192 token 长度上限与编辑编码。本地 v3 清单记录 10,264 对真实训练样本和 12,000 对合成训练样本。构建在 `.cache/academic-pairs-v3` 保存通过核对的分词器和训练配置，并逐字节复制原验证和测试分组。训练会校验并加载已保存的分词器。新增项的人工确认字段为 `false`。[v3 数据构建](Dataset_Card.md#author-revision-expansion)
 
-新训练流程采用四源 v4。AESW 和 CASIMIR 提供真实训练句对，词级标签从 AESW 训练数据提取。Doolittle 的开发子集用于选择权重，Doolittle 的测试子集和 TETRA 的专业编辑子集分别用于外部测试。构建检查句长、编辑编码、数字和术语，并按归一化文本隔离新分区及旧保留集。TETRA 原包已下载并锁定指纹，CASIMIR 已核对官方训练流字段。AESW 与 Doolittle 原始文件待取得，四源构建待手动运行。[v4 输入与构建命令](Dataset_Card.md#public-revision-corpus-v4)
+三源 v4 已生成。训练集有 13,200 条句对，其中 AESW 7,200 条、CASIMIR 6,000 条，AESW 另提供 1,786 条词级训练样本。TETRA 按论文 ID 的 SHA-256 排序划分，验证集有 13 篇论文的 93 条句对，测试集有 51 篇论文的 460 条句对。已核对输入及产物指纹、分区间归一化文本隔离和 TETRA 论文隔离。清单记录了跳过的一个格式有误的 TETRA XML。[v4 输入与构建命令](Dataset_Card.md#public-revision-corpus-v4)
 
 ## 怎么训练和评价
 
@@ -83,11 +83,11 @@ v3 构建生成 `.cache/academic-pairs-v3/experiment.json`，其中隐藏维度�
 
 ### 当前训练与验证
 
-当前训练命令使用四源 v4，从随机权重训练带 `self-conditioned` 词级反馈的 v8 整词编辑模型。训练固定为 2,000 步，种子为 42，给 P4 插入和替换内容两倍权重，并以 Doolittle 验证子集上的未加权 P4 交叉熵选择检查点。v4 数据构建、训练与测试待手动运行。[当前 PowerShell 训练命令](LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
+当前训练命令使用三源 v4，从随机权重训练带 `self-conditioned` 词级反馈的 v8 整词编辑模型。训练固定为 2,000 步，种子为 42，给 P4 插入和替换内容两倍权重，并以 TETRA 验证集上的未加权 P4 交叉熵选择检查点。模型训练与测试待手动运行。[当前 PowerShell 训练命令](LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
 
 ### 单句改写、测试与结果查看
 
-训练结束后，使用 `runs/six_layer_joint_v8_v4_self_conditioned` 检查点试用单句改写和评估 v4 测试集。`evaluation/test-194/` 中的 `predictions.csv`、`predictions.jsonl` 和 `metrics.json` 记录原文、参考、预测及编辑诊断，`by_source_corpus` 分别报告 Doolittle 和 TETRA 的结果。[单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#test-the-selected-checkpoint) · [独立词级评估](LexiFAR_Architecture.md#test-the-fused-rewrite)
+训练结束后，使用 `runs/six_layer_joint_v8_v4_self_conditioned` 检查点试用单句改写和评估 v4 的 TETRA 测试集。`evaluation/test-194/` 中的 `predictions.csv`、`predictions.jsonl` 和 `metrics.json` 记录原文、参考、预测及编辑诊断，`by_source_corpus` 报告 TETRA 的结果和原样返回基线。[单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#test-the-selected-checkpoint) · [独立词级评估](LexiFAR_Architecture.md#test-the-fused-rewrite)
 
 ## 已有运行的逐条结果
 
@@ -171,6 +171,7 @@ v6 已保存同一检查点启用和停用引导的两份验证预测。v7 语�
 
 | 日期 | 改动 | 验证与状态 |
 | --- | --- | --- |
+| 2026-12-04 | v4 使用 AESW、CASIMIR 和 TETRA 三源，按论文划分 TETRA 验证与测试集。 | 已构建并校验 13,200 条训练、93 条验证和 460 条测试样本，核对文件指纹和分区隔离。回归测试、训练和模型评估待手动执行。 |
 | 2026-12-04 | 新增 AESW、CASIMIR、Doolittle、TETRA 四源 v4 数据构建，将最新训练与测试命令指向新版本。 | 已核对 TETRA 原包指纹和 CASIMIR 上游流字段，静态核对代码及命令。AESW 与 Doolittle 文件待取得，回归、四源构建、训练和测试待手动执行。 |
 | 2026-12-04 | 训练文档只保留当前 v8 自条件反馈模型、单一训练流程和全量测试命令，并同步相关文档链接及检查点路径。 | 静态核对 PowerShell 语法、命令参数、检查点路径与文档锚点。模型训练和 87 条测试评估待手动执行。 |
 | 2026-12-03 | 新增可选的自条件词级反馈，将包含 `KEEP`、具体替换词和通用 `EDIT` 的分布通过 P1–P3 共享投影传入后续层。 | 已静态核对语法、检查点兼容路径和训练评估入口。回归测试及 v3 对照训练、验证待手动执行。 |

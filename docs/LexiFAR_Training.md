@@ -4,11 +4,11 @@
 
 Train the six-layer whole-word editing model from random weights. The backbone uses two unidirectional tanh RNN blocks, two causal Transformer blocks and two Mamba blocks. The joint model uses `self-conditioned` word guidance at P1–P3 and predicts a whole-word edit program with source copying at P4. [Model architecture](LexiFAR_Architecture.md)
 
-Use the prepared v4 corpus and its training-only byte-level BPE tokenizer. AESW and CASIMIR supply training, Doolittle supplies validation, and Doolittle and TETRA supply separate test subsets. The v4 build requires the official AESW and Doolittle files locally. [Prepare the v4 corpus](Dataset_Card.md#public-revision-corpus-v4)
+Use the prepared v4 corpus and its training-only byte-level BPE tokenizer. AESW and CASIMIR supply training. TETRA supplies validation and test, with separate papers in each split. [Prepare the v4 corpus](Dataset_Card.md#public-revision-corpus-v4)
 
 ## Train with self-conditioned word guidance
 
-Run this in PowerShell after installing the environment and preparing the v4 corpus. Training runs for 2,000 updates with seed 42. It doubles the P4 loss weight for insertion and replacement text and selects the checkpoint with the lowest unweighted P4 cross-entropy on the Doolittle validation subset. [Environment setup](Environment_Setup.md)
+Run this in PowerShell after installing the environment and preparing the v4 corpus. Training runs for 2,000 updates with seed 42. It doubles the P4 loss weight for insertion and replacement text and selects the checkpoint with the lowest unweighted P4 cross-entropy on the TETRA validation split. [Environment setup](Environment_Setup.md)
 
 ```powershell
 & {
@@ -27,7 +27,7 @@ The completed run under `runs/six_layer_joint_v8_v4_self_conditioned` contains t
 
 ## Test the selected checkpoint
 
-Evaluate the full v4 test split after training completes. The command writes `predictions.csv`, `predictions.jsonl` and `metrics.json` to `evaluation/test-194/` inside the checkpoint directory. `metrics.json` reports Doolittle and TETRA separately under `by_source_corpus`.
+Evaluate the full TETRA test split after training completes. The command writes `predictions.csv`, `predictions.jsonl` and `metrics.json` to `evaluation/test-194/` inside the checkpoint directory. `metrics.json` includes the TETRA result and copy-input baseline under `by_source_corpus`.
 
 ```powershell
 & {

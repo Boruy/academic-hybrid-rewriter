@@ -56,7 +56,7 @@ Joint checkpoints record the stage layout, feature fusion, replacement vocabular
 
 ## Test the fused rewrite
 
-Training selects the checkpoint on the Doolittle validation subset. The test command evaluates the selected checkpoint on the Doolittle and TETRA test subsets. The CSV and JSONL align each raw prediction with the source and reference. JSONL includes token and edit diagnostics, and `metrics.json` reports final sentence metrics and a copy-input baseline by source corpus. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
+Training selects the checkpoint on the TETRA validation split. The test command evaluates the selected checkpoint on the disjoint TETRA test split. The CSV and JSONL align each raw prediction with the source and reference. JSONL includes token and edit diagnostics, and `metrics.json` reports final sentence metrics and a copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
 
 To audit internal word decisions, first place distinct, independently reviewed real cases at `.cache/reviewed_word_pairs.jsonl`. Each row needs `source` and `target`. For retain cases, include `focus` and, for repeated words, `focus_start`. The result provides aggregate focused replacement accuracy, unnecessary edit rate and exact sentence accuracy. The included word corpus is training only.
 

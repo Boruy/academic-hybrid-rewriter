@@ -1,4 +1,4 @@
-"""Build the isolated v4 sentence corpus from four public research releases."""
+"""Build the isolated v4 sentence corpus from three public research releases."""
 import argparse
 from collections import Counter
 from difflib import SequenceMatcher
@@ -27,6 +27,7 @@ CORPUS = Path('.cache/academic-pairs-v4')
 CHECKPOINT = 'runs/six_layer_joint_v8_v4_self_conditioned'
 CORPUS_FORMAT = 'public-revisions-v4'
 TETRA_SHA256 = '013e2613a6d4917ff7ebc6e749145237fa63fd79f3ebf2759ce663867f86df7a'
+TETRA_VALIDATION_FRACTION = 0.20
 CASIMIR_REVISION = 'e6134f9fabce709425e3c43d7b677a2f5a7d81e4'
 CASIMIR_URL = f'https://huggingface.co/datasets/taln-ls2n/CASIMIR/resolve/{CASIMIR_REVISION}/article_pairs_train.jsonl'
 MAX_LENGTH = 192
@@ -112,19 +113,6 @@ def tetra_rows(archive, malformed):
                     yield row('TETRA', 'professional_edit', 'test', document, identifier, left, right)
 
 
-def doolittle_rows(directory, split):
-    upstream = 'dev' if split == 'validation' else 'test'
-    paths = [directory / f'paragraph_native_{upstream}.{index}' for index in (0, 1)]
-    before, after = (path.read_text(encoding='utf-8-sig').splitlines() for path in paths)
-    if len(before) != len(after):
-        raise ValueError(f'Doolittle {upstream}: expected parallel files with equal line counts')
-    for sequence, (source, target) in enumerate(zip(before, after, strict=True), start=1):
-        source, target = tidy(source), tidy(target)
-        for index, left, right in aligned(source, target):
-            identifier = f'{upstream}:{sequence}:{index}'
-            yield row('Doolittle', 'human_rewrite', split, sha_text(text_key(source)), identifier, left, right)
-
-
 def edited_text(element, omit):
     pieces = [element.text or '']
     for child in element:
@@ -180,6 +168,21 @@ def held_out_rows(rows, blocked):
             selected.append(item)
             seen_source.add(source)
     return selected
+
+
+def tetra_splits(rows):
+    candidates = list(rows)
+    groups = sorted({item['group_id'] for item in candidates}, key=lambda group: (sha_text(group), group))
+    if len(groups) < 2:
+        raise ValueError('TETRA needs at least two eligible papers for validation and test')
+    count = max(1, round(len(groups) * TETRA_VALIDATION_FRACTION))
+    validation_groups = set(groups[:count])
+    test = held_out_rows((item for item in candidates if item['group_id'] not in validation_groups), set())
+    validation = held_out_rows((dict(item, split='validation') for item in candidates
+                                if item['group_id'] in validation_groups), keys(test))
+    if not validation or not test:
+        raise ValueError('TETRA validation and test must both contain eligible sentences after deduplication')
+    return validation, test
 
 
 def training_rows(rows, blocked, seen, limit, keep_limit=0):
@@ -251,18 +254,16 @@ def build(args):
     output = ROOT / CORPUS
     if output.exists():
         raise FileExistsError(f'{output} is already published')
-    required = [args.aesw, args.tetra, *(args.doolittle / f'paragraph_native_{part}.{index}'
-                for part in ('dev', 'test') for index in (0, 1))]
+    required = [args.aesw, args.tetra]
+    if args.casimir is not None:
+        required.append(args.casimir)
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
         raise FileNotFoundError('Missing upstream input files: ' + ', '.join(missing))
     if file_hash(args.tetra) != TETRA_SHA256:
         raise ValueError('TETRA archive does not match the pinned release')
     malformed_tetra = []
-    test = held_out_rows([*tetra_rows(args.tetra, malformed_tetra), *doolittle_rows(args.doolittle, 'test')], set())
-    validation = held_out_rows(doolittle_rows(args.doolittle, 'validation'), keys(test))
-    if not validation or {item['source_corpus'] for item in test} != {'Doolittle', 'TETRA'}:
-        raise ValueError('No eligible held-out sentences from at least one required source')
+    validation, test = tetra_splits(tetra_rows(args.tetra, malformed_tetra))
     blocked = keys(test) | keys(validation)
     for split in ('validation', 'test'):
         frozen = ROOT / 'data/processed' / f'{split}.jsonl'
@@ -305,7 +306,7 @@ def build(args):
             splits[name] = usable
         counts = {split: dict(Counter(item['source_corpus'] for item in examples))
                   for split, examples in splits.items()}
-        expected = dict(train={'AESW', 'CASIMIR'}, validation={'Doolittle'}, test={'Doolittle', 'TETRA'})
+        expected = dict(train={'AESW', 'CASIMIR'}, validation={'TETRA'}, test={'TETRA'})
         for name, sources in expected.items():
             if set(counts[name]) != sources:
                 raise ValueError(f'{name}: missing a required source after filtering or tokenization')
@@ -322,9 +323,12 @@ def build(args):
              data=CORPUS.as_posix(), output=CHECKPOINT, word_data_sha256=word_hash, settings=settings))
         dump(stage / 'manifest.json', dict(corpus_format=CORPUS_FORMAT, builder_sha256=file_hash(Path(__file__)),
              input_sha256={path.name: file_hash(path) for path in required},
-             casimir=dict(source=args.casimir.name if args.casimir else CASIMIR_URL,
+             casimir=dict(source=args.casimir.name if args.casimir else CASIMIR_URL, upstream_url=CASIMIR_URL,
                           scanned_bytes_sha256=scanned_hash.hexdigest(), scan_limit=args.casimir_scan_limit, **scan_counts),
              train_pairs_per_source=args.train_pairs_per_source, counts=counts,
+             tetra_split=dict(method='sha256-ranked-group-id', validation_fraction=TETRA_VALIDATION_FRACTION,
+                              group_counts={split: len({item['group_id'] for item in splits[split]})
+                                            for split in ('validation', 'test')}),
              skipped_tetra_malformed_files=malformed_tetra,
              rejected_by_encoding={name: len(examples) - len(splits[name]) for name, examples in original.items()},
              word_training_pairs=len(words), word_data_sha256=word_hash,
@@ -339,9 +343,8 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--aesw', type=Path, required=True, help='Official AESW v1.2 training XML or XML.GZ')
-    parser.add_argument('--doolittle', type=Path, required=True, help='Directory with the four parallel dev/test files')
     parser.add_argument('--tetra', type=Path, default=Path('.cache/public-revisions-v4/tetra-054ba8b.zip'))
-    parser.add_argument('--casimir', type=Path, help='Optional local CASIMIR article_pairs_train.jsonl')
+    parser.add_argument('--casimir', type=Path, help='Optional official CASIMIR training JSONL or a local prefix')
     parser.add_argument('--train-pairs-per-source', type=int, default=6000)
     parser.add_argument('--casimir-scan-limit', type=int, default=250000)
     args = parser.parse_args()

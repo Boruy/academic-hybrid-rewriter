@@ -57,6 +57,21 @@ class PublicRevisionCorpusTests(unittest.TestCase):
         self.assertEqual(list(builder.aligned('We get the results with this method. It is robust.',
                                               'We obtain the results with this robust method.')), [])
 
+    def test_tetra_split_assigns_whole_papers_and_excludes_shared_text(self):
+        rows = [builder.row('TETRA', 'professional_edit', 'test', f'p{paper}', f'p{paper}:{index}',
+                            f'Source {paper} {index}', f'Reference {paper} {index}')
+                for paper in range(5) for index in range(2)]
+        validation, test = builder.tetra_splits(rows)
+        self.assertEqual((len(validation), len(test)), (2, 8))
+        validation_groups = {item['group_id'] for item in validation}
+        self.assertEqual(len(validation_groups), 1)
+        self.assertTrue(validation_groups.isdisjoint(item['group_id'] for item in test))
+        self.assertTrue(all(item['split'] == 'validation' for item in validation))
+        duplicate = dict(validation[0], id='duplicate', source=test[0]['target'])
+        rebuilt_validation, rebuilt_test = builder.tetra_splits(reversed([*rows, duplicate]))
+        self.assertEqual({item['id'] for item in rebuilt_validation}, {item['id'] for item in validation})
+        self.assertEqual({item['id'] for item in rebuilt_test}, {item['id'] for item in test})
+
     def test_casimir_uses_only_language_intents_and_held_out_text_stays_excluded(self):
         sample = {'text-sentence-1': 'We get the results with this method.',
                   'text-sentence-2': 'We obtain the results with this method.',
@@ -80,14 +95,14 @@ class PublicRevisionCorpusTests(unittest.TestCase):
             config_path = data / 'experiment.json'
             builder.dump(config_path, config)
             manifest = dict(config, experiment_sha256=builder.file_hash(config_path), data_sha256={})
-            sources = dict(train=('AESW', 'CASIMIR'), validation=('Doolittle',), test=('Doolittle', 'TETRA'))
+            sources = dict(train=('AESW', 'CASIMIR'), validation=('TETRA',), test=('TETRA',))
             for part, names in sources.items():
                 path = data / f'{part}.jsonl'
                 builder.dump(path, [dict(source_corpus=name, split=part) for name in names], lines=True)
                 manifest['data_sha256'][part] = builder.file_hash(path)
             launcher.verify_corpus(config_path, config, data, manifest)
             test_path = data / 'test.jsonl'
-            builder.dump(test_path, [dict(source_corpus='TETRA', split='test')], lines=True)
+            builder.dump(test_path, [dict(source_corpus='AESW', split='test')], lines=True)
             with self.assertRaisesRegex(ValueError, 'fingerprint'):
                 launcher.verify_corpus(config_path, config, data, manifest)
             manifest['data_sha256']['test'] = builder.file_hash(test_path)
