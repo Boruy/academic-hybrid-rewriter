@@ -42,7 +42,7 @@ Run this from an installed checkout after training the current checkpoint. Adjus
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_v3_word_guidance/self-conditioned'
+    $checkpoint = 'runs/six_layer_joint_v8_v4_self_conditioned'
     $sentence = 'The proposed method gets better results than the baseline.'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw 'Complete the current v8 training workflow before rewriting.'
@@ -56,7 +56,7 @@ Joint checkpoints record the stage layout, feature fusion, replacement vocabular
 
 ## Test the fused rewrite
 
-Training selects the checkpoint using all 98 validation pairs. The test command evaluates all 87 real test pairs with the selected checkpoint. The CSV and JSONL align each raw prediction with the source and reference. JSONL includes token and edit diagnostics, and `metrics.json` reports final sentence metrics and a copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
+Training selects the checkpoint on the Doolittle validation subset. The test command evaluates the selected checkpoint on the Doolittle and TETRA test subsets. The CSV and JSONL align each raw prediction with the source and reference. JSONL includes token and edit diagnostics, and `metrics.json` reports final sentence metrics and a copy-input baseline by source corpus. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
 
 To audit internal word decisions, first place distinct, independently reviewed real cases at `.cache/reviewed_word_pairs.jsonl`. Each row needs `source` and `target`. For retain cases, include `focus` and, for repeated words, `focus_start`. The result provides aggregate focused replacement accuracy, unnecessary edit rate and exact sentence accuracy. The included word corpus is training only.
 
@@ -64,7 +64,7 @@ To audit internal word decisions, first place distinct, independently reviewed r
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_v3_word_guidance/self-conditioned'
+    $checkpoint = 'runs/six_layer_joint_v8_v4_self_conditioned'
     $wordTest = '.cache/reviewed_word_pairs.jsonl'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw 'Complete the current v8 training workflow before evaluating.'
@@ -72,7 +72,7 @@ To audit internal word decisions, first place distinct, independently reviewed r
     if (-not (Test-Path -LiteralPath $wordTest -PathType Leaf -ErrorAction Stop)) {
         throw "Place the independently reviewed word pairs at $wordTest."
     }
-    & $python -m academic_rewriter.test --checkpoint $checkpoint --data '.cache/academic-pairs-v3' --split test --batch-size 8 --max-new-tokens 194 --limit 0 --span-copy-scale 1.0 --word-test $wordTest --output "$checkpoint/evaluation/test-194-word-test"
+    & $python -m academic_rewriter.test --checkpoint $checkpoint --data '.cache/academic-pairs-v4' --split test --batch-size 8 --max-new-tokens 194 --limit 0 --span-copy-scale 1.0 --word-test $wordTest --output "$checkpoint/evaluation/test-194-word-test"
     if ($LASTEXITCODE -ne 0) { throw 'Word evaluation failed. See the output above.' }
 }
 ```

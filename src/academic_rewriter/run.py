@@ -405,7 +405,9 @@ def run(args):
         real_examples_seen=real_examples_seen,
         synthetic_examples_seen=examples_seen-real_examples_seen,
         edit_target_weight=args.edit_target_weight,
-        experiment_type='pipeline smoke test, not a quality comparison' if args.tiny else 'six-layer synthetic-augmented exploratory training',
+        experiment_type=('pipeline smoke test, not a quality comparison' if args.tiny else
+                         'six-layer synthetic-augmented exploratory training' if any(row.get('synthetic') for row in train)
+                         else 'six-layer real-revision training'),
         cross_entropy_comparability='Compare CE only when tokenization and evaluation protocol match.')
     if not parent:
         result['fresh_input_embedding_std'] = model.input_embedding_init_std

@@ -41,11 +41,11 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 ## Train the current checkpoint
 
-The current recipe trains v8 with self-conditioned word guidance from random weights on the v3 author revision dataset. The local v3 build contains 10,264 real and 12,000 synthetic training pairs. The recipe doubles the P4 loss weight on inserted and replacement text and selects the weights with the lowest P4 validation loss. [Current training command](docs/LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
+The current recipe trains v8 with self-conditioned word guidance from random weights on the v4 public revision corpus. AESW and CASIMIR supply training, Doolittle supplies validation, and Doolittle and TETRA supply test data. The recipe doubles the P4 loss weight on inserted and replacement text and selects the weights with the lowest P4 validation loss. [Prepare v4](docs/Dataset_Card.md#public-revision-corpus-v4) · [Current training command](docs/LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
 
 ## Rewrite and evaluate with the selected checkpoint
 
-Use the checkpoint under `runs/six_layer_joint_v8_v3_word_guidance/self-conditioned`. Training selects it on the 98 validation pairs. Use the selected checkpoint to evaluate all 87 frozen test pairs. [Single-sentence command](docs/LexiFAR_Architecture.md#generate-a-final-rewrite) · [Full test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
+Use the checkpoint under `runs/six_layer_joint_v8_v4_self_conditioned`. Training selects it on the Doolittle validation subset. The test report gives separate scores for Doolittle and TETRA. [Single-sentence command](docs/LexiFAR_Architecture.md#generate-a-final-rewrite) · [Full test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
 
 The evaluator writes these files under `evaluation/validation-194/` or `evaluation/test-194/`.
 

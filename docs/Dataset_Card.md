@@ -110,7 +110,46 @@ A read-only inventory of the pinned input counted 9,786 screened revisions from 
 }
 ```
 
-The builder fits the v8 byte-level BPE tokenizer on the frozen v1 sentence training corpus and its word and grammar supplements. It checks that the frozen pairs fit the 192-token limit and edit encoding, then removes new pairs that fail those checks. The study requires at least **10,000 real training pairs** including the original 491. Its validation and test files are byte-for-byte copies of v1. The builder publishes `.cache/academic-pairs-v3` with the checked tokenizer and records its fingerprints in the manifest. Training verifies and uses those files. [Current v8 training command](LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
+The builder fits the v8 byte-level BPE tokenizer on the frozen v1 sentence training corpus and its word and grammar supplements. It checks that the frozen pairs fit the 192-token limit and edit encoding, then removes new pairs that fail those checks. The study requires at least **10,000 real training pairs** including the original 491. Its validation and test files are byte-for-byte copies of v1. The builder publishes `.cache/academic-pairs-v3` with the checked tokenizer and records its fingerprints in the manifest. Training verifies and uses those files.
+
+## Public revision corpus v4
+
+The current training recipe uses `.cache/academic-pairs-v4`. The builder requires all four sources and publishes the tokenizer, splits, lexical examples and manifest together. The existing v1–v3 split files remain available for their published experiments.
+
+| Source | Role in v4 | Input |
+| --- | --- | --- |
+| AESW 2016 | Professional sentence edits and keep cases for training. Eligible one-word replacements and keep cases also supervise P1–P3. | Official v1.2 training XML, extracted or gzip-compressed. Obtain it through the [shared task organizers](https://www.aclweb.org/portal/node/2429). |
+| CASIMIR | Author-edit training. All upstream edit labels for an included sentence must be `Language` or `Improve-grammar-Typo`. | The builder streams the pinned official training JSONL. Supply `--casimir` for an official local copy. [Dataset release](https://huggingface.co/datasets/taln-ls2n/CASIMIR/tree/e6134f9fabce709425e3c43d7b677a2f5a7d81e4) |
+| Doolittle | Official parallel development files supply validation. Official parallel test files supply one part of the external test. | Request access, then use the directory containing `paragraph_native_dev.0`, `paragraph_native_dev.1`, `paragraph_native_test.0` and `paragraph_native_test.1`. [Author request form](https://github.com/shizhediao/Doolittle#dataset) |
+| TETRA | Professional edits from abstracts and introductions supply the other part of the external test. | Download the pinned CC BY 4.0 ZIP below. [Dataset release](https://github.com/chemicaltree/tetra/tree/054ba8b308b7ed5a3a2aca9619427bc8f8fbd405) |
+
+For the document and paragraph sources, v4 keeps conservative one-to-one sentence alignments and one reference per normalized source sentence. It skips malformed TETRA XML files and records their names. The builder checks word overlap, numbers, protected comparisons, identifiers, negation, selected modality terms and placeholders. Deduplication checks normalized source and target text between training and the new held-out splits. Legacy held-out sentence text is also excluded from v4 training. Cross-corpus document identity is limited by the upstream metadata. CASIMIR labels remain automatic, and the manifest records observed counts after filtering and encoding.
+
+The commands below assume the official AESW and Doolittle inputs are already available locally. Keep all raw article text and generated outputs under ignored `.cache` and follow the terms of each release. CASIMIR's full training file is about 11.5 GB. The default build reads a bounded prefix, records the bytes read and takes up to 6,000 edited sentence pairs per training source, plus up to 1,200 AESW keep cases. The retained counts depend on screening and the 192-token budget.
+
+```powershell
+& {
+    Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
+    $python = '.\.venv\Scripts\python.exe'
+    $inputRoot = '.cache/public-revisions-v4'
+    $aesw = "$inputRoot/AESW/train.xml"
+    $doolittle = "$inputRoot/Doolittle"
+    $tetra = "$inputRoot/tetra-054ba8b.zip"
+    if (-not (Test-Path -LiteralPath $aesw -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $doolittle -PathType Container)) {
+        throw 'Place the official AESW training XML and Doolittle parallel files at the paths above.'
+    }
+    if (-not (Test-Path -LiteralPath $tetra -PathType Leaf)) {
+        $url = 'https://codeload.github.com/chemicaltree/tetra/zip/054ba8b308b7ed5a3a2aca9619427bc8f8fbd405'
+        Invoke-WebRequest -Uri $url -UseBasicParsing -OutFile "$tetra.download" -TimeoutSec 90 -ErrorAction Stop
+        Move-Item -LiteralPath "$tetra.download" -Destination $tetra -ErrorAction Stop
+    }
+    & $python scripts/build_public_revision_corpus.py --aesw $aesw --doolittle $doolittle --tetra $tetra
+    if ($LASTEXITCODE -ne 0) { throw 'v4 corpus build failed. See the output above.' }
+}
+```
+
+The v4 checkpoint uses a byte-level BPE tokenizer fitted on training data. Its test report gives separate metrics for Doolittle and TETRA. The sentence subset has a different scope from the original paragraph and document benchmarks. [Current training and testing](LexiFAR_Training.md)
 
 ## Loading and tokenization
 

@@ -10,9 +10,38 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def verify_corpus(config_path, config, data, manifest):
+    corpus_format = manifest.get('corpus_format')
+    if corpus_format != config.get('corpus_format') or corpus_format not in (None, 'public-revisions-v4'):
+        raise ValueError('Experiment and corpus formats must match')
+    if corpus_format:
+        if hashlib.sha256(config_path.read_bytes()).hexdigest() != manifest['experiment_sha256']:
+            raise ValueError('Public corpus experiment fingerprint changed')
+        expected = dict(train={'AESW', 'CASIMIR'}, validation={'Doolittle'}, test={'Doolittle', 'TETRA'})
+    elif manifest['generator_code_sha256'] != hashlib.sha256(
+            (ROOT/'src/academic_rewriter/synthetic.py').read_bytes()).hexdigest():
+        raise ValueError('Generator code changed; use a new versioned study')
+    for split in ('train', 'validation', 'test'):
+        path = data / f'{split}.jsonl'
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != manifest['data_sha256'][split]:
+            raise ValueError('Prepared split fingerprint changed')
+        if corpus_format:
+            rows = [json.loads(line) for line in content.splitlines()]
+            if (any(row.get('synthetic') or row.get('split') != split or
+                    (split != 'train' and row.get('training_only')) for row in rows)
+                    or {row.get('source_corpus') for row in rows} != expected[split]):
+                raise ValueError(f'{split}: public corpus sources or split labels changed')
+        elif split != 'train':
+            if content != (ROOT/'data/processed'/path.name).read_bytes():
+                raise ValueError('Original real held-out bytes must be preserved')
+            if any(json.loads(line).get('synthetic') for line in content.splitlines()):
+                raise ValueError('Synthetic data cannot enter held-out sets')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', default='configs/six_layer_experiment.json')
+    parser.add_argument('--config', default='.cache/academic-pairs-v4/experiment.json')
     parser.add_argument('--output', help='Checkpoint directory (overwritten with the default config)')
     parser.add_argument('--init-checkpoint', help='Override the initial checkpoint in the experiment config')
     parser.add_argument('--depth', choices=['joint', 'medium', 'deep'],
@@ -41,23 +70,15 @@ def main():
         parser.error('--span-payload-weight must be finite and at least 1')
     if args.early_stopping_patience is not None and args.early_stopping_patience < 0:
         parser.error('--early-stopping-patience must be nonnegative')
-    config = json.loads((ROOT/args.config).read_text(encoding='utf8'))
+    config_path = ROOT / args.config
+    if not config_path.is_file():
+        parser.error(f'Experiment config not found: {args.config}. See docs/LexiFAR_Training.md.')
+    config = json.loads(config_path.read_text(encoding='utf8'))
     if args.output:
         config['output'] = args.output
     data = ROOT/config['data']
     manifest = json.loads((data/'manifest.json').read_text(encoding='utf8'))
-    if manifest['generator_code_sha256'] != hashlib.sha256(
-            (ROOT/'src/academic_rewriter/synthetic.py').read_bytes()).hexdigest():
-        raise ValueError('Generator code changed; use a new versioned study')
-    for split in ['train', 'validation', 'test']:
-        path = data/(split+'.jsonl')
-        if hashlib.sha256(path.read_bytes()).hexdigest() != manifest['data_sha256'][split]:
-            raise ValueError('Prepared split fingerprint changed')
-        if split != 'train':
-            if path.read_bytes() != (ROOT/'data/processed'/path.name).read_bytes():
-                raise ValueError('Original real held-out bytes must be preserved')
-            if any(json.loads(line).get('synthetic') for line in path.read_text(encoding='utf8').splitlines()):
-                raise ValueError('Synthetic data cannot enter held-out sets')
+    verify_corpus(config_path, config, data, manifest)
     settings = dict(config['settings'], model=config['model'], data=config['data'], output=config['output'])
     if args.init_checkpoint:
         settings['init_checkpoint'] = args.init_checkpoint

@@ -4,49 +4,41 @@
 
 Train the six-layer whole-word editing model from random weights. The backbone uses two unidirectional tanh RNN blocks, two causal Transformer blocks and two Mamba blocks. The joint model uses `self-conditioned` word guidance at P1–P3 and predicts a whole-word edit program with source copying at P4. [Model architecture](LexiFAR_Architecture.md)
 
-Use the prepared v3 author revision corpus and its byte-level BPE tokenizer. The v3 corpus contains 10,264 real and 12,000 synthetic training pairs, with 98 validation pairs and 87 test pairs. [Prepare the v3 corpus](Dataset_Card.md#author-revision-expansion)
+Use the prepared v4 corpus and its training-only byte-level BPE tokenizer. AESW and CASIMIR supply training, Doolittle supplies validation, and Doolittle and TETRA supply separate test subsets. The v4 build requires the official AESW and Doolittle files locally. [Prepare the v4 corpus](Dataset_Card.md#public-revision-corpus-v4)
 
 ## Train with self-conditioned word guidance
 
-Run this in PowerShell after installing the environment and preparing the v3 corpus. Training runs for 2,000 updates with seed 42. It doubles the P4 loss weight for insertion and replacement text and selects the checkpoint with the lowest unweighted P4 cross-entropy on the 98 validation pairs. [Environment setup](Environment_Setup.md)
+Run this in PowerShell after installing the environment and preparing the v4 corpus. Training runs for 2,000 updates with seed 42. It doubles the P4 loss weight for insertion and replacement text and selects the checkpoint with the lowest unweighted P4 cross-entropy on the Doolittle validation subset. [Environment setup](Environment_Setup.md)
 
 ```powershell
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $config = '.cache/academic-pairs-v3/experiment.json'
-    $checkpoint = 'runs/six_layer_joint_v8_v3_word_guidance/self-conditioned'
+    $config = '.cache/academic-pairs-v4/experiment.json'
     if (-not (Test-Path -LiteralPath $config -PathType Leaf)) {
-        throw 'Prepare the v3 corpus using docs/Dataset_Card.md first.'
+        throw 'Prepare the v4 corpus using docs/Dataset_Card.md first.'
     }
-    $trainArgs = @(
-        '--config', $config, '--output', $checkpoint,
-        '--recurrent-block', 'rnn', '--middle-block', 'transformer',
-        '--word-guidance', 'self-conditioned', '--steps', '2000', '--seed', '42',
-        '--span-payload-weight', '2.0', '--checkpoint-selection', 'best-validation',
-        '--early-stopping-patience', '0'
-    )
-    & $python scripts/train_six_layer.py @trainArgs
+    & $python scripts/train_six_layer.py --config $config
     if ($LASTEXITCODE -ne 0) { throw 'Training failed. See the output above.' }
 }
 ```
 
-The completed checkpoint directory contains the selected `weights.pt`, the saved tokenizer and `six_layer_config.json`. `result.json` records the selected step and the word guidance mode.
+The completed run under `runs/six_layer_joint_v8_v4_self_conditioned` contains the selected `weights.pt`, the saved tokenizer and `six_layer_config.json`. `result.json` records the selected step and the word guidance mode.
 
 ## Test the selected checkpoint
 
-Evaluate all 87 frozen test pairs after training completes. The command writes `predictions.csv`, `predictions.jsonl` and `metrics.json` to `evaluation/test-194/` inside the checkpoint directory.
+Evaluate the full v4 test split after training completes. The command writes `predictions.csv`, `predictions.jsonl` and `metrics.json` to `evaluation/test-194/` inside the checkpoint directory. `metrics.json` reports Doolittle and TETRA separately under `by_source_corpus`.
 
 ```powershell
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_v3_word_guidance/self-conditioned'
+    $checkpoint = 'runs/six_layer_joint_v8_v4_self_conditioned'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf)) {
-        throw 'Complete the self-conditioned v8 training run first.'
+        throw 'Complete the v4 training run first.'
     }
     $testArgs = @(
-        '--checkpoint', $checkpoint, '--data', '.cache/academic-pairs-v3',
+        '--checkpoint', $checkpoint, '--data', '.cache/academic-pairs-v4',
         '--split', 'test', '--limit', '0', '--batch-size', '8',
         '--max-new-tokens', '194', '--span-copy-scale', '1.0'
     )

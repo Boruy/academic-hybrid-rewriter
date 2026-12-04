@@ -11,7 +11,7 @@ from .evaluate import evaluate
 from .joint_words import WordTask, changed_source_spans
 from .lexical import evaluate_lexical, read_lexical_evaluation
 from .rewrite import generate_predictions, load_checkpoint
-from .run import batch, read_rows, target_token_count
+from .run import batch, file_hash, read_rows, target_token_count
 from .six_layer import NEURAL_DEPTHS, WORD_LAYERS
 
 
@@ -97,7 +97,14 @@ def run(args):
     if args.batch_size < 1 or args.max_new_tokens < 1 or args.limit < 0:
         raise ValueError('batch-size and max-new-tokens must be positive; limit must be nonnegative')
     root = Path(args.checkpoint)
-    rows = read_rows(Path(args.data)/(args.split+'.jsonl'))
+    data = Path(args.data)
+    split_path = data / f'{args.split}.jsonl'
+    manifest_path = data / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf8')) if manifest_path.is_file() else {}
+    public_corpus = manifest.get('corpus_format') == 'public-revisions-v4'
+    if public_corpus and file_hash(split_path) != manifest['data_sha256'][args.split]:
+        raise ValueError('Public corpus evaluation split fingerprint changed')
+    rows = read_rows(split_path)
     if any(row.get('synthetic') or row.get('training_only') or row.get('split') == 'train' for row in rows):
         raise ValueError('Sentence evaluation requires a nonsynthetic held-out split')
     if args.limit:
@@ -151,6 +158,8 @@ def run(args):
             shallow = word_task.rewrite_many(sources) if compare_depths else None
             for j, row in enumerate(chosen):
                 base = dict(id=row['id'], source=row['source'], reference=row['target'])
+                if public_corpus:
+                    base['source_corpus'] = row['source_corpus']
                 result = base.copy()
                 for depth in depths:
                     decoded, sequence = generated[depth][j]
@@ -194,6 +203,17 @@ def run(args):
                            span_edits=model.config.span_edits,
                            prediction_stage_layers=list(model.prediction_stage_layers),
                            copy_baseline=evaluate([dict(row, prediction=row['source']) for row in predictions['deep']]))
+            if public_corpus:
+                subsets = {}
+                for row in predictions['deep']:
+                    subsets.setdefault(row['source_corpus'], []).append(row)
+                by_source = {}
+                for source, subset in subsets.items():
+                    scores = sentence_metrics(subset, 'deep', None)
+                    scores.pop('cross_entropy')
+                    scores['copy_baseline'] = evaluate([dict(row, prediction=row['source']) for row in subset])
+                    by_source[source] = scores
+                metrics['by_source_corpus'] = by_source
             if word_rows is not None:
                 metrics['word_test'] = evaluate_lexical(word_task, word_rows)
     metrics.update(checkpoint=str(root.resolve()), split=args.split, device=str(device),
