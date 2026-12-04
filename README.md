@@ -4,7 +4,7 @@
 
 [CS 1675 final presentation and Slidev instructions](docs/final-presentation/README.md)
 
-**LexiFAR** (Lexically Guided Feature Fusion for Academic Rewriting) revises English research sentences. A shared word edit module passes edit locations and probability-weighted replacement vectors between stages. Features from all four stages fuse into a single rewritten sentence. See the [LexiFAR architecture](docs/LexiFAR_Architecture.md).
+**LexiFAR** (Lexically Guided Feature Fusion for Academic Rewriting) revises English research sentences. A shared KEEP/EDIT detector passes edit probabilities between stages, and a focus-conditioned decoder generates open-vocabulary replacements. Features from all four stages fuse into the final sentence rewriter. See the [LexiFAR architecture](docs/LexiFAR_Architecture.md).
 
 The default backbone has **2 unidirectional tanh RNN + 2 Transformer + 2 Mamba** sequence blocks and trains from scratch with a training-only tokenizer. LSTM remains available for earlier checkpoints and an explicit recurrent comparison, alongside a middle self-attention ablation. [Current model](docs/LexiFAR_Training.md#current-model)
 
@@ -15,7 +15,7 @@ This repository contains the datasets and their provenance, the six-layer model,
 | Path | Purpose |
 | --- | --- |
 | `data/academic-pairs-v1/` | Ready-to-use training, validation and test splits with a frozen manifest |
-| `data/word-formality-v1/` | Single-word replacements and retain cases for the joint word objective |
+| `data/word-formality-v1/` | Single-word replacements and retain cases for earlier checkpoints |
 | `data/grammar-edits-v1/` | Training-only synthetic preposition edits and retain examples |
 | `data/raw/`, `data/processed/` | Original IteraTeR release, source hashes and real revision splits |
 | `data/curation/` | Preserved audit records and frozen arXivEdits references; not an approved training corpus |
@@ -41,11 +41,11 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 ## Train the current checkpoint
 
-The current recipe trains v8 with self-conditioned word guidance from random weights on the v4 public revision corpus. AESW and CASIMIR supply training. TETRA supplies validation and test, with separate papers in each split. The recipe doubles the P4 loss weight on inserted and replacement text and selects the weights with the lowest P4 validation loss. [Prepare v4](docs/Dataset_Card.md#public-revision-corpus-v4) · [Current training command](docs/LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
+The current v9 recipe trains a shared KEEP/EDIT detector and a focus-conditioned subword decoder on the v4 public revision corpus. AESW and CASIMIR supply training. TETRA supplies validation and test, with separate papers in each split. The recipe doubles the P4 loss weight on inserted and replacement text and selects the weights with the lowest P4 validation loss. General English pretraining is available with local text. [Prepare v4](docs/Dataset_Card.md#public-revision-corpus-v4) · [Current training command](docs/LexiFAR_Training.md#train-with-open-vocabulary-word-guidance)
 
 ## Rewrite and evaluate with the selected checkpoint
 
-Use the checkpoint under `runs/six_layer_joint_v8_v4_self_conditioned`. Training selects it on the TETRA validation split. The test command reports results on the disjoint TETRA test split. [Single-sentence command](docs/LexiFAR_Architecture.md#generate-a-final-rewrite) · [Full test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
+Use the checkpoint under `runs/six_layer_joint_v9_v4_open_vocabulary`. Training selects it on the TETRA validation split. The test command reports results on the disjoint TETRA test split. [Single-sentence command](docs/LexiFAR_Architecture.md#generate-a-final-rewrite) · [Full test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
 
 The evaluator writes these files under `evaluation/validation-194/` or `evaluation/test-194/`.
 

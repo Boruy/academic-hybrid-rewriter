@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 from .evaluate import evaluate
-from .joint_words import WordTask, changed_source_spans
+from .joint_words import changed_source_spans, checkpoint_word_task, open_vocabulary_evaluation_example
 from .lexical import evaluate_lexical, read_lexical_evaluation
 from .rewrite import generate_predictions, load_checkpoint
 from .run import batch, file_hash, read_rows, target_token_count
@@ -119,14 +119,15 @@ def run(args):
     max_length = meta['max_length']
     fused = model.config.fuse_stage_outputs
     depths = ('deep',) if fused else model.sentence_depths
-    word_task = WordTask(model, tokenizer, device, max_length) if model.word_head is not None else None
+    word_task = checkpoint_word_task(model, tokenizer, device, max_length)
     sentence_word_task = None if args.no_word_guidance else word_task
     compare_depths = word_task is not None and not fused
     word_rows = None
+    word_options = {'example': open_vocabulary_evaluation_example} if model.config.open_vocabulary_words else {}
     if args.word_test:
         if word_task is None:
             raise ValueError('--word-test requires a joint checkpoint')
-        word_rows = read_lexical_evaluation(args.word_test, meta.get('word_training_data_sha256'))
+        word_rows = read_lexical_evaluation(args.word_test, meta.get('word_training_data_sha256'), **word_options)
     out = evaluation_output_path(args)
     out.mkdir(parents=True, exist_ok=True)
     print(f'Loading {root} on {device}; evaluating {len(rows)} {args.split} pairs', flush=True)
@@ -193,7 +194,7 @@ def run(args):
                                edit_count=sum(row['edit_count'] for row in shallow_predictions))
         metrics = dict(n=len(rows), modes=dict(copy_baseline=copy, shallow=shallow_metrics, **by_depth),
                        prediction_stage_layers=list(model.prediction_stage_layers),
-                       word_test=evaluate_lexical(word_task, word_rows) if word_rows is not None else None)
+                       word_test=evaluate_lexical(word_task, word_rows, **word_options) if word_rows is not None else None)
     else:
         metrics = by_depth[depths[0]]
         if fused:
@@ -215,7 +216,7 @@ def run(args):
                     by_source[source] = scores
                 metrics['by_source_corpus'] = by_source
             if word_rows is not None:
-                metrics['word_test'] = evaluate_lexical(word_task, word_rows)
+                metrics['word_test'] = evaluate_lexical(word_task, word_rows, **word_options)
     metrics.update(checkpoint=str(root.resolve()), split=args.split, device=str(device),
                    recurrent_block=model.config.recurrent_block, middle_block=model.config.middle_block,
                    rewrite_depth='final' if fused else model.config.depth, active_sequence_layers=model.active_layer_count,

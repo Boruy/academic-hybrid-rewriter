@@ -56,6 +56,7 @@ def span_fact_error(source, candidate):
 
 def load_checkpoint(checkpoint, device):
     import torch
+    from tokenizers import decoders
     from transformers import AutoTokenizer
 
     from .six_layer import SixLayerConfig, SixLayerRewriter
@@ -70,6 +71,9 @@ def load_checkpoint(checkpoint, device):
     model = SixLayerRewriter(SixLayerConfig.load(root/'six_layer_config.json'))
     if model.config.span_edits and len(tokenizer) != model.config.text_vocab_size:
         raise ValueError('Checkpoint and tokenizer text vocabularies differ')
+    if model.config.open_vocabulary_words and (len(tokenizer) != model.config.text_vocab_size
+                                               or not isinstance(tokenizer.backend_tokenizer.decoder, decoders.ByteLevel)):
+        raise ValueError('Open-vocabulary checkpoint requires its matching byte-level tokenizer')
     model.load_state_dict(torch.load(root/'weights.pt', map_location='cpu', weights_only=True))
     model.to(device).eval()
     return model, tokenizer, meta
@@ -107,7 +111,7 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
 def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *, span_copy_scale=1.):
     import torch
 
-    from .joint_words import WordTask
+    from .joint_words import checkpoint_word_task
     from .six_layer import NEURAL_DEPTHS, WORD_LAYERS
 
     device = torch.device(device or ('cuda' if torch.cuda.is_available() else 'cpu'))
@@ -115,13 +119,18 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
     config = model.config
     model.validate_span_copy_scale(span_copy_scale)
     depth = model.sentence_depths[-1] if depth is None else depth
-    if config.fuse_stage_outputs and depth != 'deep':
-        raise ValueError('This checkpoint generates only the fused final rewrite. Omit --depth.')
-    word_task = WordTask(model, tokenizer, device, meta['max_length']) if model.word_head is not None else None
+    if config.fuse_stage_outputs and depth != 'deep' and not (config.open_vocabulary_words and depth == 'shallow'):
+        raise ValueError('This checkpoint generates only the fused final rewrite at sentence level. Omit --depth.')
+    word_task = checkpoint_word_task(model, tokenizer, device, meta['max_length'])
     if depth == 'shallow':
         if word_task is None:
             raise ValueError('Shallow mode requires a joint checkpoint or a standalone word model')
         prediction, edits = word_task.rewrite(text)
+        if config.open_vocabulary_words:
+            fallback = span_fact_error(text, prediction)
+            return dict(source=text, prediction=text if fallback else prediction, depth='shallow',
+                        checkpoint=str(checkpoint), active_sequence_layers=NEURAL_DEPTHS['medium'],
+                        word_edits=[] if fallback else [asdict(edit) for edit in edits], fallback=fallback)
         return dict(source=text, prediction=prediction, depth=depth, checkpoint=str(checkpoint),
                     active_sequence_layers=WORD_LAYERS, word_edits=[asdict(edit) for edit in edits])
     if depth not in model.sentence_depths:
@@ -171,7 +180,7 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--depth', choices=['shallow', 'medium', 'deep'],
-                        help='Override the default output for an earlier checkpoint')
+                        help='Use shallow word edits or select an earlier checkpoint output')
     parser.add_argument('--text', required=True)
     model_group = parser.add_mutually_exclusive_group(required=True)
     model_group.add_argument('--lexical-model', help='Legacy standalone word model JSON')

@@ -1,11 +1,12 @@
 """Train the six-layer academic rewriter or continue a local checkpoint."""
 import argparse, hashlib, json, math, random, time
 from dataclasses import replace
+from itertools import islice
 from pathlib import Path
 import torch
 from transformers import AutoTokenizer,PreTrainedTokenizerFast
 from tokenizers import Tokenizer,models,pre_tokenizers,trainers,processors,decoders
-from .joint_words import WordTask, edit_target_weights, word_replacements
+from .joint_words import checkpoint_word_task, edit_target_weights, word_replacements
 from .lexical import read_lexical_training
 from .rewrite import generate_predictions
 from .six_layer import CHECKPOINT_DEPTHS, MIDDLE_BLOCKS, RECURRENT_BLOCKS, SixLayerConfig, SixLayerRewriter
@@ -89,6 +90,41 @@ def target_token_count(inputs, depth):
     labels = inputs.get('edit_labels', inputs['labels']) if depth == 'deep' else inputs['labels']
     return (labels != -100).sum().item()
 
+def pretrain_language_model(model, tokenizer, device, args, held_out):
+    """Run an optional causal language-model phase on local plain text."""
+    path = Path(args.pretrain_text)
+
+    def sentences():
+        while True:
+            usable = 0
+            with path.open(encoding='utf-8-sig') as stream:
+                for line in stream:
+                    text = ' '.join(line.split())
+                    if text and text.casefold() not in held_out:
+                        usable += 1
+                        yield text
+            if not usable:
+                raise ValueError('Pretraining text contains no usable lines outside the held-out sets')
+
+    digest = hashlib.sha256()
+    examples = sentences()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    model.train()
+    for step in range(1, args.pretrain_steps + 1):
+        texts = list(islice(examples, args.batch_size))
+        digest.update(('\n'.join(texts) + '\n').encode('utf-8'))
+        tokens = tokenizer(texts, padding=True, truncation=True, max_length=args.max_length, return_tensors='pt')
+        loss = model.language_model_loss(tokens['input_ids'].to(device), tokens['attention_mask'].to(device))
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+        optimizer.step()
+        if step % args.log_every == 0 or step == args.pretrain_steps:
+            print(f'[pretrain {step}/{args.pretrain_steps}] cross_entropy={loss.item():.4f}', flush=True)
+    return dict(steps=args.pretrain_steps, lines_seen=args.pretrain_steps * args.batch_size,
+                stream_sha256=digest.hexdigest())
+
+
 def run(args):
     if args.lr is None:
         args.lr = .001 if args.tiny else .0003
@@ -102,6 +138,10 @@ def run(args):
         raise ValueError('early stopping requires a positive validation interval and nonnegative patience')
     if not math.isfinite(args.word_loss_weight) or args.word_loss_weight <= 0:
         raise ValueError('word-loss-weight must be finite and positive')
+    if not math.isfinite(args.replacement_loss_weight) or args.replacement_loss_weight <= 0:
+        raise ValueError('replacement-loss-weight must be finite and positive')
+    if args.pretrain_steps < 0 or bool(args.pretrain_steps) != bool(args.pretrain_text):
+        raise ValueError('Supply --pretrain-text with positive --pretrain-steps')
     if not math.isfinite(args.edit_target_weight) or args.edit_target_weight < 1.:
         raise ValueError('edit-target-weight must be finite and at least 1')
     if not math.isfinite(args.span_payload_weight) or args.span_payload_weight < 1.:
@@ -181,8 +221,19 @@ def run(args):
         if args.span_edits is False and six_config.span_edits:
             raise ValueError('Continue a span-edit checkpoint with span edits enabled')
     depth = six_config.depth if parent else args.depth or 'joint'
-    if args.word_guidance == 'self-conditioned' and depth != 'joint':
-        raise ValueError('Self-conditioned word guidance requires joint training')
+    if not parent and depth == 'joint' and args.word_guidance is None:
+        args.word_guidance = 'open-vocabulary'
+    open_words = six_config.open_vocabulary_words if parent else args.word_guidance == 'open-vocabulary'
+    if args.pretrain_text and not open_words:
+        raise ValueError('The language-model pretraining phase requires open-vocabulary joint training')
+    if args.word_guidance in ('self-conditioned', 'open-vocabulary') and depth != 'joint':
+        raise ValueError('The requested word guidance requires joint training')
+    if open_words and not parent:
+        if args.source_copy is False or args.contextual_edits is False:
+            raise ValueError('Open-vocabulary training requires contextual edits and source copying')
+        args.source_copy = args.contextual_edits = True
+    if open_words:
+        args.word_data = None
     span_mode = bool(args.span_edits) or (six_config.span_edits if parent else False)
     if args.span_payload_weight != 1. and not span_mode:
         raise ValueError('span-payload-weight requires span edits')
@@ -206,7 +257,7 @@ def run(args):
     word_rows = []
     word_hash = None
     replacements = {}
-    if depth == 'joint':
+    if depth == 'joint' and not open_words:
         word_rows, word_hash = read_lexical_training(args.word_data)
         replacements = word_replacements(word_rows)
         if parent and replacements != six_config.word_replacements:
@@ -220,7 +271,7 @@ def run(args):
     if not parent:
         tokenizer = prepared_tokenizer
         if tokenizer is None:
-            build = build_tokenizer if args.tiny and not span_mode else build_subword_tokenizer
+            build = build_tokenizer if args.tiny and not (span_mode or open_words) else build_subword_tokenizer
             tokenizer = build(all_train + word_rows + grammar_rows, out/'tokenizer')
         vocab_size = len(tokenizer) + (args.max_length + 1 if span_mode else 0)
         six_config=SixLayerConfig(vocab_size=vocab_size,d_model=32 if args.tiny else args.d_model,
@@ -230,11 +281,13 @@ def run(args):
             eos_token_id=tokenizer.eos_token_id,depth=depth,word_replacements=replacements,
             prediction_stages=4 if depth == 'joint' else 3, fuse_stage_outputs=depth == 'joint',
             candidate_guidance=depth == 'joint' and args.word_guidance in (None, 'candidates'),
-            self_conditioned_guidance=args.word_guidance == 'self-conditioned',
+            self_conditioned_guidance=args.word_guidance == 'self-conditioned', open_vocabulary_words=open_words,
             source_copy=bool(args.source_copy), contextual_edits=bool(args.contextual_edits), span_edits=span_mode,
             recurrent_block=args.recurrent_block or 'rnn', middle_block=args.middle_block or 'transformer')
     elif upgrade_spans:
         six_config = replace(six_config, span_edits=True, vocab_size=len(tokenizer) + six_config.max_positions // 2)
+    if open_words and not isinstance(tokenizer.backend_tokenizer.decoder, decoders.ByteLevel):
+        raise ValueError('Open-vocabulary words require a byte-level tokenizer')
     tokenizer.padding_side='right'; tokenizer.save_pretrained(out/'tokenizer')
     six_config.save(out/'six_layer_config.json');model=SixLayerRewriter(six_config)
     if parent:
@@ -250,10 +303,19 @@ def run(args):
                     if len(tokenizer(row[field])['input_ids'])>args.max_length:
                         raise ValueError(f'{split} {row["id"]} {field} exceeds max-length; refusing silent truncation')
     model.to(device)
-    word_task = WordTask(model, tokenizer, device, args.max_length) if word_rows else None
-    word_examples = word_task.training_examples(word_rows) if word_task else []
+    word_task = checkpoint_word_task(model, tokenizer, device, args.max_length)
+    word_examples = word_task.training_examples(train if open_words else word_rows) if word_task else []
     fixed_words = word_examples[:args.batch_size]
     word_rng = random.Random(args.seed + 1)
+    pretraining = None
+    if args.pretrain_text:
+        test_path = data_dir / 'test.jsonl'
+        filter_test = test_path.is_file()
+        held_out = {' '.join(row[field].split()).casefold()
+                    for row in validation + (read_rows(test_path) if filter_test else [])
+                    for field in ('source', 'target')}
+        pretraining = pretrain_language_model(model, tokenizer, device, args, held_out)
+        pretraining['test_split_checked_for_exact_overlap'] = filter_test
     optimizer=torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],lr=args.lr)
     scheduler=torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer,mode='min',factor=args.lr_drop_factor,patience=args.lr_patience,threshold=.001,threshold_mode='rel',min_lr=args.min_lr) if args.lr_scheduler=='plateau' else None
 
@@ -264,7 +326,12 @@ def run(args):
         sentence = model.sequence_losses(**inputs)
         loss = sum(sentence.values()) / len(sentence)
         terms = {f'{name}_cross_entropy': value for name, value in sentence.items()}
-        if word_task:
+        if open_words:
+            replacement_loss = word_task.replacement_loss(words)
+            if replacement_loss is not None:
+                loss = loss + args.replacement_loss_weight * replacement_loss
+                terms['replacement_cross_entropy'] = replacement_loss
+        elif word_task:
             word_stages = word_task.losses(words)
             word_loss = torch.stack(word_stages).mean()
             loss = loss + args.word_loss_weight * word_loss
@@ -414,11 +481,15 @@ def run(args):
     if grammar_rows:
         result.update(grammar_training_pairs=len(grammar_rows), grammar_examples_seen=actual_steps * grammar_per_batch,
                       grammar_data_sha256=file_hash(Path(args.grammar_data)))
+    if pretraining is not None:
+        result['language_model_pretraining'] = pretraining
+        result['test_set_used'] = pretraining['test_split_checked_for_exact_overlap']
     result['validation_cross_entropy_by_depth'] = selected_validation
     if word_task:
         fused = six_config.fuse_stage_outputs
-        result.update(word_training_pairs=len(word_rows), word_training_data_sha256=word_hash,
-                      rewrite_modes=['final'] if fused else ['shallow', *model.sentence_depths],
+        result.update(word_training_pairs=len(word_examples), word_training_data_sha256=word_hash,
+                      rewrite_modes=(['shallow', 'final'] if open_words else ['final'] if fused
+                                     else ['shallow', *model.sentence_depths]),
                       fuse_stage_outputs=fused,
                       candidate_guidance=six_config.candidate_guidance,
                       word_guidance=six_config.word_guidance,
@@ -429,6 +500,10 @@ def run(args):
                                                    'Mean of medium and deep validation cross-entropies'))
         if six_config.contextual_edits:
             result['objective_weights']['source_edit'] = args.word_loss_weight
+        if open_words:
+            result['objective_weights'].pop('word')
+            result['objective_weights']['replacement'] = args.replacement_loss_weight
+            result['word_training_data_sha256'] = file_hash(data_dir / 'train.jsonl')
     manifest=data_dir/'manifest.json'
     if manifest.exists():result['training_data_manifest_sha256']=file_hash(manifest)
     result.update(validation_examples_max_new_tokens=generation_budget, span_edits=six_config.span_edits,
@@ -468,13 +543,18 @@ def parser():
     p.add_argument('--middle-block', choices=MIDDLE_BLOCKS,
                    help='Middle two blocks: causal Transformer (default) or tokenwise feed-forward only')
     p.add_argument('--word-data', default='data/word-formality-v1/train.jsonl', help='Word training pairs for the joint model')
-    p.add_argument('--word-loss-weight', type=float, default=.25, help='Weight on the joint single-word cross-entropy')
+    p.add_argument('--word-loss-weight', type=float, default=.25,
+                   help='Weight on the edit detector, or legacy word and position losses')
+    p.add_argument('--replacement-loss-weight', type=float, default=.25,
+                   help='Weight on teacher-forced open-vocabulary replacement loss')
+    p.add_argument('--pretrain-text', help='Local UTF-8 English pretraining text, one example per line')
+    p.add_argument('--pretrain-steps', type=int, default=0, help='Causal language-model updates before fine-tuning')
     p.add_argument('--grammar-data', help='Optional synthetic grammar pairs for training')
     p.add_argument('--grammar-pairs-per-batch', type=int, default=0, help='Grammar slots within the synthetic half of a balanced batch')
     p.add_argument('--edit-target-weight', type=float, default=1., help='P4 target multiplier at aligned edits and deletion boundaries')
     p.add_argument('--span-payload-weight', type=float, default=1., help='Training-only P4 weight on span replacement text')
-    p.add_argument('--word-guidance', choices=['position', 'candidates', 'self-conditioned'],
-                   help='Fresh joint runs default to candidates; continuations use the saved setting')
+    p.add_argument('--word-guidance', choices=['open-vocabulary', 'position', 'candidates', 'self-conditioned'],
+                   help='Fresh joint runs default to open-vocabulary; continuations use the saved setting')
     p.add_argument('--source-copy', action=argparse.BooleanOptionalAction,
                    help='Mix source copying into P4. Continuations use the saved setting.')
     p.add_argument('--contextual-edits', action=argparse.BooleanOptionalAction,

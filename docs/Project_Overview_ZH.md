@@ -6,23 +6,18 @@
 
 ## 模型怎么工作
 
-![LexiFAR v8 英文流程图，包含六层主干、三次词级引导、联合训练监督和整词编辑解码](figures/LexiFAR_Architecture.svg)
-
-紫色连线表示 F1–F4 汇入 P4。右侧详图展示原词的位置权重和候选词向量如何传入下一阶段，双向箭头表示交叉熵监督。下方依次展示整词编辑程序的约束解码、对原句应用编辑，以及单句推理时的事实保护检查。[可编辑的英文流程图](figures/LexiFAR_Architecture.svg)
+当前 v9 由词级编辑检测、开放词汇替换生成和整句编辑三个模块组成。[模型流程图](LexiFAR_Architecture.md#architecture-and-loss)
 
 | 预测点 | 实现 | 作用 |
 | --- | --- | --- |
 | P1 | 第一层单向 tanh RNN | 定位可能需要修改的单词，生成词级引导 E1。 |
-| P2 | 第二层单向 tanh RNN | 学习单词替换或保留，生成 E2。例如根据语境替换 `get access` 中的 `get`，保留 `get stuck` 中的 `get`。 |
+| P2 | 第二层单向 tanh RNN | 更新 KEEP/EDIT 概率并生成 E2。 |
 | P3 | 两层 Transformer | 通过辅助句级预测学习重述，并细化词分数以生成 E3。 |
 | P4 | 融合 F1、F2、F3 与两层 Mamba 后的 F4 | 混合词表生成和原文 token 复制，预测整词编辑程序并应用到原句。 |
 
-第 1、2、4、6 个序列块后各有一个 MidFPred 投影。替代 CDEA 的词级模块由 P1、P2、P3 共享。默认实验给共享词级分类头增加通用 `EDIT` 类。模块可以利用原词和整句语境定位词表之外要修改的位置，词表命中时还会对具体替换词分配概率。每次级间引导由两个部分组成。
+第 1、2、4、6 个序列块后各有一个 MidFPred 投影。P1–P3 共用二分类头，将源词末尾子词与句尾表示拼接，输出 `KEEP` 和 `EDIT`。编辑概率映射回原词子词，并用一维膨胀减腐蚀增强边界。这个权重缩放下一层输入的残差，同时为 P4 的复制注意力提供位置偏置。
 
-- **位置**用 `1 − P(KEEP)` 定位可能需要修改的词，并用一维膨胀减腐蚀突出子词边界。
-- **替换内容**按概率加权求和候选词向量，再作为残差加到原词的子词位置。`KEEP` 和通用 `EDIT` 对候选向量的贡献为零。同一个 `get` 可按语境传递 `gain` 或 `obtain` 的信息。
-
-可选的 `--word-guidance self-conditioned` 让 P1、P2、P3 用一个共享投影，把掩码后的完整类别分布转成向量。`KEEP`、具体替换词和启用时的通用 `EDIT` 各自拥有可学习向量，按分类概率加权后加入原词的子词特征。位置引导和 P4 的复制偏置继续使用原有编辑概率。默认新训练使用 `candidates`，续训使用检查点保存的模式。[结构说明](LexiFAR_Architecture.md#architecture-and-loss)
+词级推理按照 P3 的 `EDIT` 判定选取位置。替换解码时，将可学习的位置向量加到目标源词的子词嵌入，复用前四层、共享嵌入和词表投影，从完整字节级 BPE 词表逐 token 生成到 EOS。一个源词可以生成多词替换。整句推理以词级编辑概率引导 P4，P4 独立生成有序编辑程序。旧检查点按保存的配置加载。[结构说明](LexiFAR_Architecture.md#architecture-and-loss)
 
 每个 token 位置的 F1–F4 特征拼接后，用一层可学习的 `4d → d` 投影融合成 P4 的输入。训练和缓存解码都从原文计算词级引导，参考答案用于训练监督。详见[结构图与联合训练说明](LexiFAR_Architecture.md#architecture-and-loss)。
 
@@ -53,7 +48,7 @@ P4 对原文位置计算注意力，通过学习得到的权重混合复制概�
 
 ## 怎么训练和评价
 
-每一步取一批句对与一批词级样本，做一次参数更新。v4 在真实训练句对中按轮打乱采样，v3 每批抽取 8 条真实修订、6 条原合成句对和 2 条语法样本。真实训练句对按词和标点对齐，替换或删除的原文位置作为编辑标签，匹配的位置作为保留标签。纯插入由 P4 的编辑程序监督。损失为 `0.5 × P3 句级 CE + 0.5 × P4 编辑程序 CE + 0.25 × 词级替换 CE + 0.25 × 原文编辑位置 BCE`。两个词级损失各在 P1、P2、P3 上取平均。当前命令在 P4 训练损失内给替换和插入内容两倍权重。
+每一步取一批 v4 句对和一批从同一训练集提取的单源词替换样本。对齐后被替换或删除的源位置监督 `EDIT`，其余位置监督 `KEEP`。单源词到非空文本的替换用 teacher forcing 监督子词和 EOS。纯插入和多源词编辑通过句级编辑程序学习。损失为 `0.5 × P3 句级 CE + 0.5 × P4 编辑程序 CE + 0.25 × P1–P3 平均编辑位置 BCE + 0.25 × 替换生成 CE`。P4 训练损失内给替换和插入内容两倍权重。
 
 v3 构建生成 `.cache/academic-pairs-v3/experiment.json`，其中隐藏维度为 192、批量大小为 16、学习率为 `3e-4`。训练按未加权的 P4 验证交叉熵选择检查点。测试对照最终句子和原文复制基线，报告 ROUGE-L、可选的 SacreBLEU、复制率、数字保留率与截断诊断。提供独立词级样本时，还能核对词模块的准确率和误改率。
 
@@ -83,15 +78,15 @@ v3 构建生成 `.cache/academic-pairs-v3/experiment.json`，其中隐藏维度�
 
 ### 当前训练与验证
 
-当前训练命令使用三源 v4，从随机权重训练带 `self-conditioned` 词级反馈的 v8 整词编辑模型。训练固定为 2,000 步，种子为 42，给 P4 插入和替换内容两倍权重，并以 TETRA 验证集上的未加权 P4 交叉熵选择检查点。模型训练与测试待手动运行。[当前 PowerShell 训练命令](LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
+当前训练命令使用三源 v4 训练开放词汇 v9。默认从随机权重开始，运行 2,000 步，种子为 42，并以 TETRA 验证集上的未加权 P4 交叉熵选检查点。提供本地 UTF-8 通用英语文本和步数时，先在同一主干上做下一个子词预测，再进行联合微调。v9 的预训练、微调和测试待手动运行。[当前 PowerShell 训练命令](LexiFAR_Training.md#train-with-open-vocabulary-word-guidance)
 
 ### 单句改写、测试与结果查看
 
-训练结束后，使用 `runs/six_layer_joint_v8_v4_self_conditioned` 检查点试用单句改写和评估 v4 的 TETRA 测试集。`evaluation/test-194/` 中的 `predictions.csv`、`predictions.jsonl` 和 `metrics.json` 记录原文、参考、预测及编辑诊断，`by_source_corpus` 报告 TETRA 的结果和原样返回基线。[单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#test-the-selected-checkpoint) · [独立词级评估](LexiFAR_Architecture.md#test-the-fused-rewrite)
+训练结束后，使用 `runs/six_layer_joint_v9_v4_open_vocabulary` 检查点试用词级替换、单句改写和 TETRA 测试集评估。`evaluation/test-194/` 中的 `predictions.csv`、`predictions.jsonl` 和 `metrics.json` 记录原文、参考、预测及编辑诊断，`by_source_corpus` 报告 TETRA 的结果和原样返回基线。[单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#test-the-selected-checkpoint) · [独立词级评估](LexiFAR_Architecture.md#test-the-fused-rewrite)
 
 ## 已有运行的逐条结果
 
-以下记录来自切换默认前端之前的 LSTM 模型。四组 RNN／LSTM 架构对照的验证结果见期末汇报一节。当前启用自条件反馈的模型待手动训练和评价。
+以下保留早期模型的运行记录。四组 RNN／LSTM 架构对照的验证结果见期末汇报一节。开放词汇 v9 待手动训练和评价。
 
 ### v8 的续训记录
 
@@ -103,7 +98,7 @@ v3 构建生成 `.cache/academic-pairs-v3/experiment.json`，其中隐藏维度�
 
 11 条预测逐字等于原文，渲染后的编辑记录没有改变原句。另有 33 条只删除，没有插入或替换。模型全组只生成 3 处插入，人工参考按整词对齐有 22 处。`00a677997fbda9ac` 中人工把 `in LayoutLM` 改为 `into LayoutLM`，模型保留了介词并删掉了 `the`。两条原始预测有技术标识符变化。单句入口会按事实保护规则回退这些预测。
 
-两个已完成的 v8 实验的损失系数相同，依次为 P3 句级 0.5、P4 编辑程序 0.5、词级 0.25 和编辑位置 0.25。原文复制由模型学出的门控控制。可在同一检查点和验证集上对照复制系数 1.0 与 0.5，分别记录主动保留、编辑后逐字不变和编辑失败。当前训练命令给 P4 替换与插入内容两倍权重，按未加权的 P4 验证交叉熵选检查点。[当前训练命令](LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
+两个已完成的 v8 实验的损失系数相同，依次为 P3 句级 0.5、P4 编辑程序 0.5、词级 0.25 和编辑位置 0.25。原文复制由模型学出的门控控制。可在同一检查点和验证集上对照复制系数 1.0 与 0.5，分别记录主动保留、编辑后逐字不变和编辑失败。当前训练命令给 P4 替换与插入内容两倍权重，按未加权的 P4 验证交叉熵选检查点。[当前训练命令](LexiFAR_Training.md#train-with-open-vocabulary-word-guidance)
 
 ### v6 的介词与断词问题
 
@@ -171,6 +166,7 @@ v6 已保存同一检查点启用和停用引导的两份验证预测。v7 语�
 
 | 日期 | 改动 | 验证与状态 |
 | --- | --- | --- |
+| 2026-12-04 | 新增开放词汇 v9，用共享 KEEP/EDIT 检测替代候选词分类，并复用主干生成指定词位置的子词替换。接入可选的通用文本预训练和独立检查点。 | 静态核对模型、训练及评估入口，保留 v4 数据与历史检查点。回归测试、预训练、微调和模型评估待手动执行。 |
 | 2026-12-04 | v4 使用 AESW、CASIMIR 和 TETRA 三源，按论文划分 TETRA 验证与测试集。 | 已构建并校验 13,200 条训练、93 条验证和 460 条测试样本，核对文件指纹和分区隔离。回归测试、训练和模型评估待手动执行。 |
 | 2026-12-04 | 新增 AESW、CASIMIR、Doolittle、TETRA 四源 v4 数据构建，将最新训练与测试命令指向新版本。 | 已核对 TETRA 原包指纹和 CASIMIR 上游流字段，静态核对代码及命令。AESW 与 Doolittle 文件待取得，回归、四源构建、训练和测试待手动执行。 |
 | 2026-12-04 | 训练文档只保留当前 v8 自条件反馈模型、单一训练流程和全量测试命令，并同步相关文档链接及检查点路径。 | 静态核对 PowerShell 语法、命令参数、检查点路径与文档锚点。模型训练和 87 条测试评估待手动执行。 |

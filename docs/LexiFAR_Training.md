@@ -1,12 +1,12 @@
-# LexiFAR v8 training and testing
+# LexiFAR v9 training and testing
 
 ## Current model
 
-Train the six-layer whole-word editing model from random weights. The backbone uses two unidirectional tanh RNN blocks, two causal Transformer blocks and two Mamba blocks. The joint model uses `self-conditioned` word guidance at P1–P3 and predicts a whole-word edit program with source copying at P4. [Model architecture](LexiFAR_Architecture.md)
+The backbone uses two unidirectional tanh RNN blocks, two causal Transformer blocks and two Mamba blocks. P1–P3 share a binary KEEP/EDIT detector. A focus-conditioned decoder generates replacement text over the byte-level BPE vocabulary. P4 predicts a whole-word edit program with source copying. [Model architecture](LexiFAR_Architecture.md)
 
 Use the prepared v4 corpus and its training-only byte-level BPE tokenizer. AESW and CASIMIR supply training. TETRA supplies validation and test, with separate papers in each split. [Prepare the v4 corpus](Dataset_Card.md#public-revision-corpus-v4)
 
-## Train with self-conditioned word guidance
+## Train with open-vocabulary word guidance
 
 Run this in PowerShell after installing the environment and preparing the v4 corpus. Training runs for 2,000 updates with seed 42. It doubles the P4 loss weight for insertion and replacement text and selects the checkpoint with the lowest unweighted P4 cross-entropy on the TETRA validation split. [Environment setup](Environment_Setup.md)
 
@@ -18,12 +18,23 @@ Run this in PowerShell after installing the environment and preparing the v4 cor
     if (-not (Test-Path -LiteralPath $config -PathType Leaf)) {
         throw 'Prepare the v4 corpus using docs/Dataset_Card.md first.'
     }
-    & $python scripts/train_six_layer.py --config $config
+    & $python scripts/train_six_layer.py
     if ($LASTEXITCODE -ne 0) { throw 'Training failed. See the output above.' }
 }
 ```
 
-The completed run under `runs/six_layer_joint_v8_v4_self_conditioned` contains the selected `weights.pt`, the saved tokenizer and `six_layer_config.json`. `result.json` records the selected step and the word guidance mode.
+The completed run under `runs/six_layer_joint_v9_v4_open_vocabulary` contains the selected `weights.pt`, the saved tokenizer and `six_layer_config.json`. `result.json` records the selected step and the word guidance mode. The default detector and replacement loss weights are both 0.25. Set `--word-loss-weight` and `--replacement-loss-weight` to change them.
+
+### Pretraining before fine-tuning
+
+The default command starts with random weights. To train the six-layer backbone on general English first, supply local UTF-8 text with one example per line. The first phase uses next-subword cross-entropy and the v4 tokenizer. Fine-tuning starts with the resulting weights and a fresh optimizer. Whitespace-normalized case-insensitive matches to v4 held-out sentences are skipped. `result.json` records the pretraining update count and the text stream fingerprint.
+
+```powershell
+Set-Location -LiteralPath 'P:\MLProject'
+& .\.venv\Scripts\python.exe scripts/train_six_layer.py `
+    --pretrain-text .cache/general-english/train.txt --pretrain-steps 2000 `
+    --output runs/six_layer_joint_v9_v4_open_vocabulary_pretrained
+```
 
 ## Test the selected checkpoint
 
@@ -33,9 +44,9 @@ Evaluate the full TETRA test split after training completes. The command writes 
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_v4_self_conditioned'
+    $checkpoint = 'runs/six_layer_joint_v9_v4_open_vocabulary'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf)) {
-        throw 'Complete the v4 training run first.'
+        throw 'Complete the v9 training run first.'
     }
     $testArgs = @(
         '--checkpoint', $checkpoint, '--data', '.cache/academic-pairs-v4',

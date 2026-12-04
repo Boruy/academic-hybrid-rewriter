@@ -214,7 +214,7 @@ class LexicalFormalizer:
         return apply_word_edits(text, edits), edits
 
 
-def _decode_rows(content: bytes, path: Path) -> list[dict]:
+def _decode_rows(content: bytes, path: Path, *, example=_example) -> list[dict]:
     rows = []
     for line_number, line in enumerate(content.decode("utf-8-sig").splitlines(), start=1):
         if not line.strip():
@@ -223,7 +223,7 @@ def _decode_rows(content: bytes, path: Path) -> list[dict]:
             row = json.loads(line)
             if not isinstance(row, dict):
                 raise ValueError("Expected a JSON object")
-            _example(row)
+            example(row)
         except ValueError as exc:
             raise ValueError(f"{path}:{line_number}: {exc}") from exc
         rows.append(row)
@@ -247,10 +247,10 @@ def read_lexical_training(path):
     return rows, hashlib.sha256(content).hexdigest()
 
 
-def read_lexical_evaluation(path, training_sha256):
+def read_lexical_evaluation(path, training_sha256, *, example=_example):
     path = Path(path)
     content = path.read_bytes()
-    rows = _decode_rows(content, path)
+    rows = _decode_rows(content, path, example=example)
     if hashlib.sha256(content).hexdigest() == training_sha256 or any(
         row.get("synthetic") or row.get("training_only")
         or str(row.get("split", "")).strip().lower() in {"train", "training"}
@@ -260,10 +260,10 @@ def read_lexical_evaluation(path, training_sha256):
     return rows
 
 
-def evaluate_lexical(model, rows: Iterable[Mapping]) -> dict:
+def evaluate_lexical(model, rows: Iterable[Mapping], *, example=_example) -> dict:
     counts = Counter()
     for row in rows:
-        tokens, index, expected = _example(row)
+        tokens, index, expected = example(row)
         focus = tokens[index]
         rewritten, edits = model.rewrite(row["source"])
         predicted = next((edit.target.lower() for edit in edits if edit.start == focus.start()),

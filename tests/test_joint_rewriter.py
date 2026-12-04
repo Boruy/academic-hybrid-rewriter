@@ -5,12 +5,14 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import torch
 
-from academic_rewriter.joint_words import WordTask, changed_source_spans, edit_target_weights, word_replacements
+from academic_rewriter.joint_words import (WordTask, changed_source_spans, checkpoint_word_task,
+                                           edit_target_weights, open_vocabulary_evaluation_example, word_replacements)
 from academic_rewriter.rewrite import rewrite_neural
-from academic_rewriter.run import batch, build_tokenizer, parser, read_rows, run
+from academic_rewriter.run import batch, build_subword_tokenizer, build_tokenizer, parser, read_rows, run
 from academic_rewriter.six_layer import NEURAL_DEPTHS, SixLayerConfig, SixLayerRewriter
 from academic_rewriter.test import parser as evaluation_parser, run as evaluate_checkpoint
 
@@ -27,6 +29,63 @@ def write_rows(path, rows):
 
 
 class JointRewriterTests(unittest.TestCase):
+    def test_open_vocabulary_word_supervision_uses_binary_readouts_and_multiword_targets(self):
+        rows = [dict(source='We get results.', target='We may obtain results.'),
+                dict(source='We retain this.', target='We retain this.')]
+        with tempfile.TemporaryDirectory() as temporary:
+            tokenizer = build_subword_tokenizer(rows, temporary)
+        config = SixLayerConfig(vocab_size=len(tokenizer) + 33, d_model=8, attention_heads=2, ffn_dim=16,
+                                max_positions=66, depth='joint', prediction_stages=4, fuse_stage_outputs=True,
+                                source_copy=True, contextual_edits=True, span_edits=True, open_vocabulary_words=True)
+        model = SixLayerRewriter(config).eval()
+        task = checkpoint_word_task(model, tokenizer, 'cpu', 32)
+        encoding = tokenizer([row['source'] for row in rows], padding=True, return_tensors='pt',
+                             return_offsets_mapping=True)
+        guidance, detector_loss = task.supervised_guidance(rows, encoding)
+        self.assertEqual(config.word_labels, ('', '[EDIT]'))
+        self.assertEqual(config.word_replacements, {})
+        self.assertEqual(guidance.shape[-2:], (3, 2))
+        self.assertIsNone(model.word_class_embeddings)
+        self.assertTrue(torch.isfinite(detector_loss))
+        (example,) = task.training_examples(rows)
+        self.assertEqual(tokenizer.decode(list(example.tokens), clean_up_tokenization_spaces=False), 'may obtain')
+        self.assertEqual(open_vocabulary_evaluation_example(rows[0])[2], 'may obtain')
+        replacement_loss = task.replacement_loss([example])
+        self.assertTrue(torch.isfinite(replacement_loss))
+        replacement_loss.backward()
+        self.assertIsNotNone(model.replacement_focus.grad)
+        self.assertIsNotNone(model.token_embedding.weight.grad)
+        self.assertTrue(torch.isfinite(model.language_model_loss(encoding['input_ids'], encoding['attention_mask'])))
+
+    def test_open_vocabulary_decoder_can_emit_an_unseen_multiword_replacement(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tokenizer = build_subword_tokenizer(WORDS, temporary)
+        config = SixLayerConfig(vocab_size=len(tokenizer) + 33, d_model=8, attention_heads=2, ffn_dim=16,
+                                max_positions=66, depth='joint', prediction_stages=4, fuse_stage_outputs=True,
+                                source_copy=True, contextual_edits=True, span_edits=True, open_vocabulary_words=True)
+        model = SixLayerRewriter(config).eval()
+        with torch.no_grad():
+            model.word_head[-1].weight.zero_()
+            model.word_head[-1].bias.copy_(torch.tensor([0., 1.]))
+        task = checkpoint_word_task(model, tokenizer, 'cpu', 32)
+        source = 'Small.'
+        novel_text = 'statistically significant'
+        source_length = len(tokenizer.encode(source))
+        payload = tokenizer.encode(novel_text, add_special_tokens=False) + [config.eos_token_id]
+
+        def force_payload(tokens, positions, segments, valid, states, *, depth, **kwargs):
+            self.assertEqual(depth, 'medium')
+            step = int(positions[0]) - source_length
+            choice = payload[step] if step >= 0 else config.eos_token_id
+            logits = torch.full((len(tokens), config.text_vocab_size), -2.)
+            logits[:, choice] = 2.
+            return logits, states
+
+        with patch.object(model, 'step', side_effect=force_payload):
+            rewrite, edits = task.rewrite(source)
+        self.assertEqual(rewrite, novel_text + '.')
+        self.assertEqual([(edit.source, edit.target) for edit in edits], [('Small', novel_text)])
+
     def test_preexisting_joint_checkpoints_keep_their_saved_layout(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'six_layer_config.json'

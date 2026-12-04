@@ -8,6 +8,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_CONFIG = '.cache/academic-pairs-v4/experiment.json'
+OPEN_VOCABULARY_OUTPUT = 'runs/six_layer_joint_v9_v4_open_vocabulary'
 
 
 def verify_corpus(config_path, config, data, manifest):
@@ -41,7 +43,7 @@ def verify_corpus(config_path, config, data, manifest):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', default='.cache/academic-pairs-v4/experiment.json')
+    parser.add_argument('--config', help='Explicit experiment config. Defaults to open-vocabulary training on v4')
     parser.add_argument('--output', help='Checkpoint directory (overwritten with the default config)')
     parser.add_argument('--init-checkpoint', help='Override the initial checkpoint in the experiment config')
     parser.add_argument('--depth', choices=['joint', 'medium', 'deep'],
@@ -50,8 +52,12 @@ def main():
                         help='Override the first two blocks; new runs default to tanh RNN and continuations use the saved choice')
     parser.add_argument('--middle-block', choices=['transformer', 'ffn'],
                         help='Override the middle two blocks for the self-attention comparison')
-    parser.add_argument('--word-guidance', choices=['position', 'candidates', 'self-conditioned'],
+    parser.add_argument('--word-guidance', choices=['open-vocabulary', 'position', 'candidates', 'self-conditioned'],
                         help='Override the joint word guidance in the experiment config')
+    parser.add_argument('--word-loss-weight', type=float, help='Weight for the word-level edit detector')
+    parser.add_argument('--replacement-loss-weight', type=float, help='Weight for open-vocabulary replacement generation')
+    parser.add_argument('--pretrain-text', type=Path, help='Local UTF-8 English pretraining text')
+    parser.add_argument('--pretrain-steps', type=int, help='Language-model updates before fine-tuning')
     parser.add_argument('--log-every', type=int, help='Print progress every N updates')
     parser.add_argument('--steps', type=int, help='Override the optimizer update budget')
     parser.add_argument('--seed', type=int, help='Override the training and sampling seed')
@@ -70,9 +76,9 @@ def main():
         parser.error('--span-payload-weight must be finite and at least 1')
     if args.early_stopping_patience is not None and args.early_stopping_patience < 0:
         parser.error('--early-stopping-patience must be nonnegative')
-    config_path = ROOT / args.config
+    config_path = ROOT / (args.config or PUBLIC_CONFIG)
     if not config_path.is_file():
-        parser.error(f'Experiment config not found: {args.config}. See docs/LexiFAR_Training.md.')
+        parser.error(f'Experiment config not found: {config_path}. See docs/LexiFAR_Training.md.')
     config = json.loads(config_path.read_text(encoding='utf8'))
     if args.output:
         config['output'] = args.output
@@ -88,12 +94,28 @@ def main():
             settings.pop('source_copy', None)
             settings.pop('contextual_edits', None)
             settings.pop('span_edits', None)
+            settings.pop('span_payload_weight', None)
+            settings.pop('word_guidance', None)
     if args.recurrent_block:
         settings['recurrent_block'] = args.recurrent_block
     if args.middle_block:
         settings['middle_block'] = args.middle_block
     if args.word_guidance:
         settings['word_guidance'] = args.word_guidance
+    elif args.config is None and settings.get('depth', 'joint') == 'joint':
+        settings['word_guidance'] = 'open-vocabulary'
+    if settings.get('word_guidance') == 'open-vocabulary':
+        settings.pop('word_data', None)
+        if args.output is None and config.get('corpus_format') == 'public-revisions-v4':
+            settings['output'] = OPEN_VOCABULARY_OUTPUT
+    if args.word_loss_weight is not None:
+        settings['word_loss_weight'] = args.word_loss_weight
+    if args.replacement_loss_weight is not None:
+        settings['replacement_loss_weight'] = args.replacement_loss_weight
+    if args.pretrain_text is not None:
+        settings['pretrain_text'] = str(args.pretrain_text.resolve())
+    if args.pretrain_steps is not None:
+        settings['pretrain_steps'] = args.pretrain_steps
     if args.log_every is not None:
         settings['log_every'] = args.log_every
     if args.steps is not None:
@@ -106,7 +128,7 @@ def main():
         settings['checkpoint_selection'] = args.checkpoint_selection
     if args.early_stopping_patience is not None:
         settings['early_stopping_patience'] = args.early_stopping_patience
-    if settings.get('depth', 'joint') == 'joint' and 'word_data_sha256' in config:
+    if settings.get('depth', 'joint') == 'joint' and 'word_data' in settings and 'word_data_sha256' in config:
         word_path = ROOT/settings['word_data']
         if hashlib.sha256(word_path.read_bytes()).hexdigest() != config['word_data_sha256']:
             raise ValueError('Word training fingerprint changed; use a new versioned study')

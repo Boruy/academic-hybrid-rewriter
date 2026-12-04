@@ -1,32 +1,38 @@
 # LexiFAR architecture
 
-LexiFAR trains all four stages jointly. Its default backbone is two unidirectional tanh RNN blocks, two Transformer blocks and two Mamba blocks. The first three predictions provide word feedback and auxiliary supervision. The final prediction combines features from all four stages and returns one rewritten sentence. Earlier LSTM checkpoints retain their saved architecture; new RNN runs start from random weights.
+LexiFAR v9 trains a word-level KEEP/EDIT detector, a focus-conditioned replacement decoder and a sentence-level rewriter on a shared six-block backbone.
 
 | Prediction | Model | Role |
 | --- | --- | --- |
-| P1 | After the first tanh RNN | Locates words likely to need edits and creates guide E1. |
-| P2 | After the second tanh RNN | Predicts a single-word replacement or retention and creates guide E2. |
-| P3 | After the two Transformer blocks | Supervises an auxiliary sentence head and predicts refined word scores for guide E3. |
-| P4 | After fusion of F1, F2, F3 and F4 | Generates the single final rewrite. F4 comes from the two Mamba blocks. |
+| P1 | After the first tanh RNN | Predicts a binary edit probability and sends E1 to the second RNN. |
+| P2 | After the second tanh RNN | Updates the edit probability and sends E2 to the first Transformer. |
+| P3 | After the two Transformers | Sends E3 to Mamba and predicts an auxiliary reference-sentence target. |
+| P4 | After the two Mamba blocks | Fuses features from all four stages and predicts the edit program for the final rewrite. |
 
 ## Architecture and loss
 
-![LexiFAR v8 with a six-block backbone, three word guides, joint training supervision and a whole-word edit decoder](figures/LexiFAR_Architecture.svg)
+```mermaid
+flowchart LR
+    Source["Source sentence"] --> RNN["Two tanh RNN blocks"]
+    RNN --> Transformer["Two Transformer blocks"]
+    Transformer --> Mamba["Two Mamba blocks"]
+    RNN --> Detector["Shared KEEP/EDIT detector"]
+    Transformer --> Detector
+    Detector --> Focus["Word position selected for replacement"]
+    Focus --> Decoder["Focus-conditioned BPE decoder"]
+    RNN --> Fusion["P4 feature fusion"]
+    Transformer --> Fusion
+    Mamba --> Fusion
+    Fusion --> Program["Whole-word edit program"]
+```
 
-The purple paths carry F1–F4 into P4, which mixes vocabulary and source-copy probabilities. The right inset shows how source words supply location weights and probability-weighted replacement vectors. Double-headed arrows mark cross-entropy supervision. The lower panel traces constrained edit decoding, rendering against the source and protected-expression checks for single-sentence inference. [Editable English diagram](figures/LexiFAR_Architecture.svg)
+The shared detector concatenates the projected final subword of the source span with the projected sentence-end representation. Layer normalization and a linear layer produce two logits. Source spans are aligned by character offsets in the BPE tokenizer. The probability of EDIT is scattered over the span, and a three-token dilation-minus-erosion operation emphasizes its boundary. The resulting weight scales a learned residual before the next stage. P4 subtracts the unexpanded P3 edit probability from each source position's copy attention logit.
 
-Each stage has a `MidFPred` projection with two linear layers and GELU. The shared word edit module takes the place of CDEA. At P1, P2 and P3 it reads the final subword of the source span and the sentence-end representation. It predicts `KEEP` and the word's available replacements. With contextual edits enabled, it also predicts a generic `EDIT` class for aligned spans throughout the sentence, including words outside the replacement list. The guide to the next stage has two components.
+The replacement decoder adds a learned focus vector to the aligned source subwords and primes the four-block causal decoder with BOS after the full source prefix. It reuses the RNN and Transformer blocks, the auxiliary text projection, and the tied token embedding. The decoder predicts one byte-level BPE token at a time through EOS. It uses the full text vocabulary and a finite token budget. A replacement can contain several words. In shallow inference, P3 selects the edited positions and the decoder generates their replacements. In final inference, P4 uses the differentiable edit-position feedback and generates its own program.
 
-- **Location.** Map `1 − P(KEEP)` to the source subwords and use one-dimensional dilation minus erosion to emphasize the local boundaries. The resulting weight scales a learned residual on the source features.
-- **Replacement.** Multiply each allowed replacement's learned vector by its probability and sum the vectors. Add this residual at the source word's aligned subwords. The `KEEP` and generic `EDIT` classes contribute zero to this sum. The vectors start at zero and are learned in the joint run.
+Each optimizer update uses a sentence batch and a sampled batch of single-source-word replacement examples derived from v4 sentence pairs. The detector learns KEEP for unchanged source positions and EDIT for replaced or deleted positions. One-source-word changes aligned to nonempty replacement text supply the replacement objective. The replacement cross-entropy uses teacher forcing over the payload and EOS. Insertions and multi-source-word operations are supervised through the sentence edit program.
 
-For example, an edit to `get access` can pass a vector weighted toward `gain`, while an edit to `get estimates` can pass a vector weighted toward `obtain`. Both components use the input sentence during training and cached decoding. The original source tokens remain in the prefix.
-
-The optional `self-conditioned` mode uses a shared bias-free projection `v = sum(p[class] * embedding[class])` of the full masked class distribution at P1–P3. It follows the intermediate-prediction conditioning pattern described by Nozaki and Komatsu. The projection learns vectors for each aligned source word's allowed classes, including `KEEP`, lexical replacements and the generic `EDIT` class when enabled. The default `candidates` mode projects only replacement probabilities. Both modes initialize the vectors to zero, add the projected vector to the aligned subwords, and retain the existing location guide and P4 copy bias. [Nozaki and Komatsu (Interspeech 2021)](https://www.isca-archive.org/interspeech_2021/nozaki21_interspeech.html) · [Training commands](LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
-
-At every token position, the model concatenates the four projected features F1–F4. A learned `4d → d` projection produces the fused feature for the vocabulary head. The same fusion runs in the training forward pass and cached generation. P4 mixes vocabulary and source-copy probabilities. With contextual edits enabled, it subtracts the unexpanded E3 edit weight from the copy attention logit at each source position, favoring retention of positions with smaller edit weights. Boundary enhancement still supplies the residual guide between stages.
-
-Each optimizer update uses a batch of [sentence pairs](Dataset_Card.md#author-revision-expansion) and a batch of [word pairs](../data/word-formality-v1/README.md). The v8 loss uses coefficients 0.5 for the P3 reference sentence, 0.5 for the P4 edit program, 0.25 for word replacement CE and 0.25 for source-edit BCE. The current recipe gives insertion and replacement text twice the weight of control and boundary tokens within the P4 training loss. Both word losses average P1, P2 and P3. Within the real training pairs, exact aligned source spans supply `KEEP` labels and replaced or deleted spans supply edit labels. References supply these loss labels and E1–E3 are computed from the source. Checkpoint selection uses unweighted P4 cross-entropy on the real validation split.
+The default objective sums 0.5 times P3 reference-sentence CE, 0.5 times P4 edit-program CE, 0.25 times edit-detector BCE averaged over P1–P3, and 0.25 times replacement CE. P4 gives replacement and insertion payload tokens twice the weight of control and boundary tokens during training. Checkpoint selection uses unweighted P4 cross-entropy on the TETRA validation split. [Training commands](LexiFAR_Training.md#train-with-open-vocabulary-word-guidance)
 
 ## Whole-word final edits
 
@@ -36,38 +42,38 @@ The supervised program aligns the source and reference at these unit boundaries.
 
 ## Generate a final rewrite
 
-Run this from an installed checkout after training the current checkpoint. Adjust the first `Set-Location` if your checkout is elsewhere. [Environment setup](Environment_Setup.md) · [Current training command](LexiFAR_Training.md#train-with-self-conditioned-word-guidance)
+Run this from an installed checkout after training the current checkpoint. Adjust the first `Set-Location` if your checkout is elsewhere. [Environment setup](Environment_Setup.md) · [Current training command](LexiFAR_Training.md#train-with-open-vocabulary-word-guidance)
 
 ```powershell
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_v4_self_conditioned'
+    $checkpoint = 'runs/six_layer_joint_v9_v4_open_vocabulary'
     $sentence = 'The proposed method gets better results than the baseline.'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
-        throw 'Complete the current v8 training workflow before rewriting.'
+        throw 'Complete the current v9 training workflow before rewriting.'
     }
     & $python -m academic_rewriter.rewrite --checkpoint $checkpoint --text $sentence --max-new-tokens 194 --span-copy-scale 1.0
     if ($LASTEXITCODE -ne 0) { throw 'Single-sentence rewriting failed. See the output above.' }
 }
 ```
 
-Joint checkpoints record the stage layout, feature fusion, replacement vocabulary, candidate guidance, source copying and contextual edits in `six_layer_config.json`. The single-sentence command returns the source and records the fallback reason when an edit program fails or changes a protected expression.
+V9 checkpoints record their open-vocabulary mode and stage layout in `six_layer_config.json`. The single-sentence command returns the source and records the fallback reason when an edit program fails or changes a protected expression. To run the word detector and replacement decoder directly, add `--depth shallow` and omit `--max-new-tokens` and `--span-copy-scale`.
 
 ## Test the fused rewrite
 
 Training selects the checkpoint on the TETRA validation split. The test command evaluates the selected checkpoint on the disjoint TETRA test split. The CSV and JSONL align each raw prediction with the source and reference. JSONL includes token and edit diagnostics, and `metrics.json` reports final sentence metrics and a copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
 
-To audit internal word decisions, first place distinct, independently reviewed real cases at `.cache/reviewed_word_pairs.jsonl`. Each row needs `source` and `target`. For retain cases, include `focus` and, for repeated words, `focus_start`. The result provides aggregate focused replacement accuracy, unnecessary edit rate and exact sentence accuracy. The included word corpus is training only.
+To audit internal word decisions, first place distinct, independently reviewed real cases at `.cache/reviewed_word_pairs.jsonl`. Each row needs `source` and `target`. A positive case replaces a single source word with nonempty text, which can contain multiple words. For retain cases, include `focus` and, for repeated words, `focus_start`. The result provides focused replacement accuracy, unnecessary edit rate and exact sentence accuracy.
 
 ```powershell
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v8_v4_self_conditioned'
+    $checkpoint = 'runs/six_layer_joint_v9_v4_open_vocabulary'
     $wordTest = '.cache/reviewed_word_pairs.jsonl'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
-        throw 'Complete the current v8 training workflow before evaluating.'
+        throw 'Complete the current v9 training workflow before evaluating.'
     }
     if (-not (Test-Path -LiteralPath $wordTest -PathType Leaf -ErrorAction Stop)) {
         throw "Place the independently reviewed word pairs at $wordTest."
