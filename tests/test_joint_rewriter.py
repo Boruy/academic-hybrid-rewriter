@@ -29,6 +29,33 @@ def write_rows(path, rows):
 
 
 class JointRewriterTests(unittest.TestCase):
+    def test_open_vocabulary_progress_and_restart_from_saved_validation_weights(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            parent = root/'interrupted'
+            output = root/'fine-tuned'
+            pair = dict(id='train-1', source='We get results.', target='We obtain results.')
+            write_rows(root/'train.jsonl', [pair])
+            write_rows(root/'validation.jsonl', [dict(pair, id='val-1', source='They get results.',
+                                                      target='They obtain results.')])
+            args = ['--tiny', '--device', 'cpu', '--data', str(root), '--steps', '1',
+                    '--max-length', '32', '--batch-size', '1', '--span-edits',
+                    '--word-guidance', 'open-vocabulary', '--checkpoint-selection', 'best-validation']
+
+            def interrupt_after_update(message, **kwargs):
+                if str(message).startswith('[train 1/1]'):
+                    self.assertIn(' replacement_ce=', message)
+                    raise KeyboardInterrupt
+
+            with patch('builtins.print', side_effect=interrupt_after_update), self.assertRaises(KeyboardInterrupt):
+                run(parser().parse_args(args + ['--output', str(parent)]))
+            self.assertFalse((parent/'result.json').exists())
+            with contextlib.redirect_stdout(io.StringIO()):
+                trained = run(parser().parse_args(args + ['--output', str(output), '--init-checkpoint', str(parent)]))
+            self.assertFalse(trained['parent_run_completed'])
+            self.assertEqual(trained['parent_checkpoint'], str(parent))
+            self.assertEqual(trained['steps'], 1)
+
     def test_open_vocabulary_word_supervision_uses_binary_readouts_and_multiword_targets(self):
         rows = [dict(source='We get results.', target='We may obtain results.'),
                 dict(source='We retain this.', target='We retain this.')]

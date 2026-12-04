@@ -57,6 +57,17 @@ Set-Location -LiteralPath 'P:\MLProject'
     --output runs/six_layer_joint_v9_v4_open_vocabulary_pretrained
 ```
 
+### Restart fine-tuning from saved validation weights
+
+With best-validation selection, validation step 0 saves `weights.pt` after pretraining and before the first fine-tuning update. If fine-tuning stopped at its first progress message and `validation_progress.jsonl` contains only step 0, start a fresh fine-tuning run from those weights. Use a separate output directory. The new run initializes its optimizer and runs the full fine-tuning budget. Its result records the parent path, weight hash and completion status.
+
+```powershell
+Set-Location -LiteralPath 'P:\MLProject'
+& .\.venv\Scripts\python.exe scripts/train_six_layer.py `
+    --init-checkpoint runs/six_layer_joint_v9_v4_open_vocabulary_pretrained `
+    --output runs/six_layer_joint_v9_v4_open_vocabulary_pretrained_finetune
+```
+
 ## Test the selected checkpoint
 
 Evaluate the full TETRA test split after training completes. The command writes `predictions.csv`, `predictions.jsonl` and `metrics.json` to `evaluation/test-194/` inside the checkpoint directory. `metrics.json` includes the TETRA result and copy-input baseline under `by_source_corpus`.

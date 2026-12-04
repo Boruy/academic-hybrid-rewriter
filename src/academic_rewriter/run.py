@@ -201,9 +201,15 @@ def run(args):
     if args.init_checkpoint:
         parent=Path(args.init_checkpoint)
         if parent.resolve()==out.resolve(): raise ValueError('Continuation output must differ from its parent')
-        if not (parent/'result.json').is_file():
-            raise ValueError(f'Finish training the initialization checkpoint first: {parent}')
-        parent_meta=json.loads((parent/'result.json').read_text(encoding='utf8'))
+        completed_parent = (parent/'result.json').is_file()
+        if not completed_parent and not all((parent/name).is_file() for name in (
+                'run_args.json', 'weights.pt', 'validation_progress.jsonl')):
+            raise ValueError(f'No saved validation checkpoint to initialize from: {parent}')
+        metadata_file = 'result.json' if completed_parent else 'run_args.json'
+        parent_meta=json.loads((parent/metadata_file).read_text(encoding='utf8'))
+        if not completed_parent and (parent_meta.get('checkpoint_selection') != 'best-validation'
+                                     or not read_rows(parent/'validation_progress.jsonl')):
+            raise ValueError(f'No saved validation checkpoint to initialize from: {parent}')
         if parent_meta['model']!='six_layer':
             raise ValueError('Continuation requires a six-layer checkpoint')
         tokenizer=AutoTokenizer.from_pretrained(parent/'tokenizer',local_files_only=True)
@@ -437,8 +443,11 @@ def run(args):
                         f"ma20={entry['train_loss_ma20']:.4f}")
             if six_config.fuse_stage_outputs:
                 progress += (f" p3_ce={entry['medium_cross_entropy']:.4f}"
-                             f" p4_ce={entry['deep_cross_entropy']:.4f}"
-                             f" word_ce={entry['word_cross_entropy']:.4f}")
+                             f" p4_ce={entry['deep_cross_entropy']:.4f}")
+                if 'word_cross_entropy' in entry:
+                    progress += f" word_ce={entry['word_cross_entropy']:.4f}"
+                if 'replacement_cross_entropy' in entry:
+                    progress += f" replacement_ce={entry['replacement_cross_entropy']:.4f}"
             if 'source_edit_cross_entropy' in entry:
                 progress += f" edit_ce={entry['source_edit_cross_entropy']:.4f}"
             print(f'{progress} lr={learning_rate:.2e} elapsed={time.perf_counter() - start:.1f}s', flush=True)
@@ -483,6 +492,8 @@ def run(args):
         cross_entropy_comparability='Compare CE only when tokenization and evaluation protocol match.')
     if not parent:
         result['fresh_input_embedding_std'] = model.input_embedding_init_std
+    else:
+        result['parent_run_completed'] = completed_parent
     if grammar_rows:
         result.update(grammar_training_pairs=len(grammar_rows), grammar_examples_seen=actual_steps * grammar_per_batch,
                       grammar_data_sha256=file_hash(Path(args.grammar_data)))
