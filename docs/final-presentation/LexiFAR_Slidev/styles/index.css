@@ -671,3 +671,147 @@
     transition: none;
   }
 }
+
+/* Academic lecture style. Teal means source and computation; ochre means edits. */
+.lexifar-talk .frame,.lexifar-talk .frame.dark {
+  --paper:#fbfaf7;--ink:#17182a;--teal:#1f6e63;--ochre:#d8873b;
+  --green:#1f6e63;--muted:#536064;--line:#c6d7d2;--mint:#e8f1ec;
+  --warm:#f6e9dc;--violet:#e8ecee;
+  padding:46px 64px 39px;background:var(--paper);color:var(--ink);
+  font:18px/1.36 "Helvetica Neue",Arial,sans-serif;
+}
+.lexifar-talk .frame::after{content:"";position:absolute;inset:0 0 auto;height:6px;z-index:2;background:linear-gradient(90deg,var(--teal) 0 64%,var(--ochre) 64% 100%)}
+.lexifar-talk .frame h1{font:700 40px/1.13 "Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;letter-spacing:-.029em;color:var(--ink)}
+.lexifar-talk .frame:not(.cover) >h1{padding:0 225px 17px 0;border-bottom:1px solid var(--line);}
+.lexifar-talk .frame:not(.cover) >.eyebrow{position:absolute;top:56px;right:64px;display:block;max-width:210px;margin:0;text-align:right;line-height:1.3;font-size:10px;color:#53646b}
+.lexifar-talk .frame .eyebrow::before,.lexifar-talk .frame .folio::before{display:none}
+.lexifar-talk .frame .folio{right:34px;bottom:23px;color:#5a6a68;font:12px Arial,sans-serif;letter-spacing:.08em}
+.lexifar-talk .frame h2{color:var(--teal);font:700 17.5px/1.25 "Helvetica Neue",Arial,sans-serif}
+.lexifar-talk .frame .lead{margin-top:12px;color:#252c37;font-size:17px;line-height:1.38}
+.lexifar-talk .frame .small{margin-top:9px;font-size:15px}
+.lexifar-talk .frame .plate-label{font:750 11px/1.3 "Helvetica Neue",Arial,sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#1f6e63;}
+.lexifar-talk .frame .plate-label.ochre{color:#98531d}
+.lexifar-talk .frame .caption{margin-top:12px;font-size:13px;color:var(--muted);font-style:italic;}
+.lexifar-talk .frame .callout{margin-top:17px;padding:9px 13px;background:#eff4ed;border-left:3px solid var(--ochre);color:#234e48;font-size:16px;line-height:1.33;}
+.lexifar-talk .frame :is(ins,del,mark,.focus-word){background:#f6e9dc;color:#764416}
+.lexifar-talk .frame .protected{background:#e6f1eb;color:#215a50;padding:0 .09em;text-decoration-color:#6a9f92}
+.lexifar-talk .frame .slidev-vclick-hidden{transform:translateY(4px)}
+.lexifar-talk .frame.cover{display:grid;grid-template-columns:58% 42%;align-items:stretch;padding:0}
+.lexifar-talk .cover-copy{position:relative;padding:70px 65px 55px;min-width:0}
+.lexifar-talk .cover .eyebrow{font:750 12px/1.4 Arial,sans-serif;color:var(--teal)}
+.lexifar-talk .cover .eyebrow i{display:inline-block;width:26px;height:1px;background:var(--ochre);vertical-align:middle;margin:0 9px}
+.lexifar-talk .cover h1{color:var(--teal);font-size:79px;margin:47px 0 0;letter-spacing:-.062em;}
+.lexifar-talk .cover h1 span{color:var(--teal);font-style:normal}
+.lexifar-talk .cover .cover-sub{color:#49576e;font-size:24px;letter-spacing:-.012em;margin-top:8px;}
+.lexifar-talk .cover .cover-purpose{font-size:16px;margin-top:17px;max-width:415px;color:#536064}
+.lexifar-talk .cover-meta{position:absolute;bottom:69px;left:65px;right:65px;border-top:1px solid var(--line);padding-top:10px}
+.lexifar-talk .cover-meta>div{display:flex;justify-content:space-between;align-items:baseline;gap:15px;margin-top:7px;}
+.lexifar-talk .cover-meta .label{font-size:10px;color:#5d6a70}
+.lexifar-talk .cover-meta strong{font:700 16px/1.25 Georgia,serif;text-align:right}
+.lexifar-talk .cover .cover-art{border-left:1px solid #cadeda;background:radial-gradient(ellipse at 90% 95%,#e0eee9,#edf4f1 72%);padding:79px 37px 48px}
+.lexifar-talk .cover-art .plate-label{text-align:center}
+.lexifar-talk .cover-art .cover-symbol{text-align:center;color:#236457;font:italic 26px/1.25 Georgia,serif;margin:13px 0 27px;}
+.lexifar-talk .cover-flow{display:flex;align-items:center;justify-content:center;gap:8px}
+.lexifar-talk .cover-flow>span{border:1px solid #96bab0;border-radius:8px;background:#fbfdfb;padding:6px 8px;font-size:13px;font-weight:700;color:#28675c}
+.lexifar-talk .cover-flow>b{color:#649587;font-weight:500}
+.lexifar-talk .cover-flow>span:last-child{border-color:#d49760;background:#fff2e3;color:#884e1e}
+.lexifar-talk .cover-drawing{display:block;width:100%;height:108px;margin-top:12px;}
+.lexifar-talk .cover-proof{font:19px/1.45 Georgia,serif;text-align:center}
+.lexifar-talk .cover-proof mark.struck{text-decoration:line-through}
+.lexifar-talk .cover .caption{text-align:center}
+.lexifar-talk .frame .split-plate{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:23px}
+.lexifar-talk .frame .split-plate > :last-child{padding-left:23px;border-left:1px dashed #b6cbc3}
+.lexifar-talk .frame .split-plate h2{margin:11px 0 6px}
+.lexifar-talk .frame .split-plate .editor-row{grid-template-columns:67px 1fr;align-items:start;min-height:62px;font-size:17px}
+.lexifar-talk .frame .split-plate .editor-row .label{margin-top:3px;font-size:10px}
+.lexifar-talk .frame .theory-list{list-style:none;padding:0;margin-top:10px;}
+.lexifar-talk .frame .theory-list li{display:grid;grid-template-columns:31px 1fr;gap:12px;border-bottom:1px solid var(--line);padding:10px 0;font-size:16px}
+.lexifar-talk .frame .theory-list li b{color:#98531d;font:700 12px Arial,sans-serif}
+.lexifar-talk .frame .editor{margin-top:17px}
+.lexifar-talk .frame .editor-row{min-height:56px;font-size:19px}
+.lexifar-talk .frame .editor.compact .editor-row{min-height:54px;font-size:19px;grid-template-columns:109px 1fr}
+.lexifar-talk .frame :is(.data-layout,.train-layout,.guide-layout,.appendix-grid){gap:28px;margin-top:23px;grid-template-columns:1fr 1fr}
+.lexifar-talk .frame :is(.data-layout,.train-layout,.guide-layout,.appendix-grid) > :last-child{border-left:1px dashed #b5c8c2;padding-left:24px;}
+.lexifar-talk .frame .ledger-row{padding:9px 0;font-size:16px}
+.lexifar-talk .frame .ledger-row strong{font:700 21px Georgia,serif;color:#246559}
+.lexifar-talk .frame .ledger-row.total{background:#e9f2ec;padding:9px 10px}
+.lexifar-talk .frame .holdout{padding:8px 10px;margin-top:10px;background:#f2f5ef;gap:11px}
+.lexifar-talk .frame .holdout strong{color:#246559;}
+.lexifar-talk .frame .holdout :is(span,small){font-size:15px;}
+.lexifar-talk .frame .guide-sentence{padding:13px 15px;border:1px solid #c9dbd3;background:#f2f6ef;}
+.lexifar-talk .frame .guide-sentence div{font:28px Georgia,serif;margin:6px 0}
+.lexifar-talk .frame .guide-sentence p{font-size:15px}
+.lexifar-talk .frame .probabilities{padding-top:2px}
+.lexifar-talk .frame .probabilities >div{font-size:15px;padding:9px 0}
+.lexifar-talk .frame .probabilities i{background:linear-gradient(90deg,#397e74 0 var(--prob),#e6eee9 var(--prob))}
+.lexifar-talk .frame .probabilities >div:last-child i{background:linear-gradient(90deg,#d8873b 0 var(--prob),#f5eadc var(--prob))}
+.lexifar-talk .frame .guide-streams{gap:20px;margin-top:20px}
+.lexifar-talk .frame .guide-streams>div{border:1px solid #cee0d8;border-top:2px solid #579487;background:#f0f5ee;padding:11px 12px}
+.lexifar-talk .frame .guide-streams>div:last-child{border-top-color:#d8873b}
+.lexifar-talk .frame .guide-streams p{font-size:19px;margin-top:6px}
+.lexifar-talk .frame .guide-streams small{display:block;font-size:15px;margin-top:3px}
+.lexifar-talk .frame .training-example{margin-top:13px;gap:4px;padding:9px 10px;background:#ebf2eb;border-left:2px solid #8db9ab;}
+.lexifar-talk .frame .training-example code{font-size:15px}
+.lexifar-talk .frame .loss-list >div{padding-top:8px;padding-bottom:8px;font-size:17px;gap:13px}
+.lexifar-talk .frame .word-tape {margin:14px 0;gap:4px;display:flex;flex-wrap:wrap}
+.lexifar-talk .frame .word-tape>div{width:auto;min-width:48px;min-height:44px;padding:4px 6px;background:#edf4ed;border:1px solid #b7cdc4;border-radius:5px;font-size:15px;color:#24635a;}
+.lexifar-talk .frame .word-tape .selected{background:#faead8;border-color:#d8873b;color:#814919}
+.lexifar-talk .frame .word-tape .checked{box-shadow:0 0 0 2px #6d9c8e inset}
+.lexifar-talk .frame .program{margin-top:13px;padding:8px 9px;gap:10px;background:#f8eee2;border-color:#dec2ab;color:#7b4920;flex-wrap:wrap;font-size:13px}
+.lexifar-talk .frame .rendered{margin-top:14px;font:22px Georgia,serif}
+.lexifar-talk .frame .eq-row{padding:10px 0;border-bottom:1px solid var(--line);font-size:15px;color:var(--muted)}
+.lexifar-talk .frame .eq-row b{display:block;font:700 17px Georgia,serif;color:var(--teal);margin-bottom:5px}
+.lexifar-talk .frame .history{margin-top:18px;}
+.lexifar-talk .frame .history>div{grid-template-columns:142px 1fr 1fr;gap:17px;min-height:58px;margin:6px 0;padding:10px 12px;background:#f2f5ef;border:0;border-left:2px solid #91b4a7;font-size:16px}
+.lexifar-talk .frame .history b{font-size:16px;color:#22665b}
+.lexifar-talk .frame .history strong{color:#98531d;font-weight:660}
+.lexifar-talk .frame .results{margin-top:16px}
+.lexifar-talk .frame .results-head{background:#e8f0ea;color:#23574e;padding:7px 8px;font-size:13px;}
+.lexifar-talk .frame .result-row{padding:2px 8px;font-size:16px;min-height:32px}
+.lexifar-talk .frame .result-row.baseline{background:#f8ede2;color:#884e21}
+.lexifar-talk .frame .result-row.main-result{background:#eaf3eb;color:#1f6e63}
+.lexifar-talk .frame .result-row.slidev-vclick-current .dot-track>span{animation:lf-mark .35s ease both}
+@keyframes lf-mark{from{opacity:0;margin-left:-12px}to{opacity:1;margin-left:0}}
+.lexifar-talk .frame .audit{margin-top:16px;gap:15px}
+.lexifar-talk .frame .audit >div{padding:11px 13px;background:#edf4ed;border-top:2px solid #468a7e}
+.lexifar-talk .frame .audit >div:nth-child(2){background:#f7eee3;border-top-color:#d8873b}
+.lexifar-talk .frame .audit strong{font:700 31px/1.04 "Palatino Linotype",Palatino,Georgia,serif;color:#23685c}
+.lexifar-talk .frame .audit >div:nth-child(2) strong{color:#98531d}
+.lexifar-talk .frame .audit span{font-size:14px;line-height:1.26;margin-top:5px}
+.lexifar-talk .frame .audit.resources{margin-top:20px}
+.lexifar-talk .frame .audit.resources strong{font-size:36px}
+.lexifar-talk .frame.close h1{max-width:none;font-size:40px;}
+.lexifar-talk .frame.close .close-bottom{margin-top:20px;gap:20px}
+.lexifar-talk .frame.close .close-bottom strong{font:700 23px Georgia,serif;color:#1f6e63}
+.lexifar-talk .frame.close .close-bottom a{font-size:14px}
+.lexifar-talk .frame .appendix-grid{font-size:16px}
+.lexifar-talk .frame .appendix-grid .operation-list>div{font-size:16px;padding:7px 3px;border-color:#d2ddd6}
+.lexifar-talk .frame .appendix-grid .operation-list>div:nth-child(odd){background:#f1f4ef}
+.lexifar-talk .frame .appendix-grid .reference-list li{margin-bottom:8px}
+@media(prefers-reduced-motion:reduce){.lexifar-talk .frame .result-row.slidev-vclick-current .dot-track>span{animation:none}}
+
+.lexifar-talk .cover .cover-drawing text {font:700 12px/1.2 Arial,sans-serif;letter-spacing:0;}
+
+/* Computation plates share the deck's paper, teal and amber palette. */
+.lexifar-talk .lab .lab-pair{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:20px 0 12px}
+.lexifar-talk .lab .lab-pair>section{padding:17px 20px;background:#f3f6ef;border-top:3px solid #4b8a78}
+.lexifar-talk .lab .lab-pair>section+section{background:#f7f1e7;border-color:#bf8855}
+.lexifar-talk .lab .lab-pair h2{font:600 23px/1.18 Georgia,serif;margin-bottom:12px}
+.lexifar-talk .lab .lab-pair p,.lexifar-talk .lab .lab-detail{font-size:16px;line-height:1.4}
+.lexifar-talk .lab .lab-path{display:flex;align-items:center;gap:8px;margin:12px 0 15px;color:#456c60;font:600 15px/1.3 Consolas,monospace}
+.lexifar-talk .lab .lab-path :is(span,strong){background:#e2ede4;padding:6px 9px}
+.lexifar-talk .lab .lab-path strong{background:#f3d9bc;color:#76421f}
+.lexifar-talk .lab .wide{justify-content:space-between;border-bottom:1px solid #c9d6cc;padding-bottom:12px}
+.lexifar-talk .lab .lab-eq{background:#213f38;color:#fff8e8;font:16px/1.35 Consolas,monospace;padding:10px 12px;margin:10px 0}
+.lexifar-talk .lab .lab-detail{border-left:3px solid #bc8044;padding:3px 0 3px 10px;margin-top:12px;color:#4b463d}
+.lexifar-talk .lab .lab-note,.lexifar-talk .lab .lab-pair .lab-note{font:15px/1.4 "Segoe UI",sans-serif;color:#4c655a;margin-top:10px}
+.lexifar-talk .lab .mass{display:grid;grid-template-columns:132px 1fr 44px;align-items:center;gap:6px;margin:8px 0;font:15px/1.25 "Segoe UI",sans-serif}
+.lexifar-talk .lab .mass i{height:10px;background:linear-gradient(to right,#4d8978 var(--amount),#dee7df var(--amount))}
+.lexifar-talk .lab .mass.warm i{background:linear-gradient(to right,#bb7c45 var(--amount),#e9e1d6 var(--amount))}
+.lexifar-talk .lab .mass.total{border-top:1px solid #abc1b3;padding-top:8px}
+.lexifar-talk .lab .feature-band{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;margin-top:18px}
+.lexifar-talk .lab .feature-band b{font:600 16px/1.3 "Segoe UI",sans-serif;padding:13px 10px;text-align:center;background:#bcd7c9;color:#173b32}
+.lexifar-talk .lab .feature-band b:nth-child(2){background:#cfded0}
+.lexifar-talk .lab .feature-band b:nth-child(3){background:#e8cba9}
+.lexifar-talk .lab .feature-band b:nth-child(4){background:#d7cfe2}
+.lexifar-talk .lab .fusion{text-align:center;margin:3px 0}
