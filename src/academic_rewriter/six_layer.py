@@ -16,7 +16,7 @@ from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 from transformers.modeling_outputs import CausalLMOutput
 
 from .models import ReferenceMamba
-from .span_edits import EditProgramDecoder
+from .span_edits import EditProgramDecoder, constrained_edit_loss, payload_vocabulary
 
 NEURAL_DEPTHS = {'medium': 4, 'deep': 6}
 CHECKPOINT_DEPTHS = ('joint', *NEURAL_DEPTHS)
@@ -61,6 +61,7 @@ class SixLayerConfig:
     middle_block: str = 'transformer'
     self_conditioned_guidance: bool = False
     open_vocabulary_words: bool = False
+    span_boundary_pointer: bool = False
 
     def __post_init__(self):
         if self.recurrent_block not in RECURRENT_BLOCKS:
@@ -83,6 +84,8 @@ class SixLayerConfig:
             raise ValueError('Source copying requires the fused final prediction')
         if self.span_edits and not self.fuse_stage_outputs:
             raise ValueError('Span edits require the fused final prediction')
+        if self.span_boundary_pointer and not (self.span_edits and self.source_copy):
+            raise ValueError('The span boundary pointer requires span edits and source copying')
         if self.contextual_edits and not self.source_copy:
             raise ValueError('Contextual edit guidance requires source copying')
         if self.candidate_guidance and (self.prediction_stages != 4 or not self.replacement_labels):
@@ -260,9 +263,19 @@ class SourceCopyHead(nn.Module):
             allowed = allowed & (tokens != token_id)
         return allowed
 
-    def forward(self, features, logits, keys, tokens, allowed, source_bias=None, *, copy_scale=1.):
+    def forward(self, features, logits, keys, tokens, allowed, source_bias=None, *, copy_scale=1.,
+                boundary_anchors=None, query_positions=None):
         has_source = allowed.any(dim=-1, keepdim=True)
         scores = (self.query(features) @ keys.transpose(-1, -2)) * self.scale
+        if boundary_anchors is not None:
+            # Boundary IDs represent locations, so score them against their own source words.
+            indices = boundary_anchors.clamp(0, keys.size(1) - 1)
+            grounding = scores.gather(-1, indices[:, None, :].expand(-1, scores.size(1), -1))
+            last_key = keys.size(1) - 1 if query_positions is None else query_positions[:, None]
+            visible = (boundary_anchors[:, None, :] >= 0) & (boundary_anchors[:, None, :] <= last_key)
+            text_size = logits.size(-1) - boundary_anchors.size(1)
+            boundaries = (logits[..., text_size:] + grounding).masked_fill(~visible, -torch.inf)
+            logits = torch.cat((logits[..., :text_size], boundaries), dim=-1)
         if source_bias is not None:
             scores = scores + source_bias[:, None, :]
         scores = scores.masked_fill(~allowed, -torch.inf).masked_fill(~has_source, 0.)
@@ -366,7 +379,8 @@ class SixLayerRewriter(nn.Module):
         # Use the final unexpanded edit weights so a nearby edit does not penalize copying a neighbor.
         return -word_guidance[..., -1, -1]
 
-    def _sequence_projection(self, hidden, depth, stage_features, tokens, mask, segments, word_guidance):
+    def _sequence_projection(self, hidden, depth, stage_features, tokens, mask, segments, word_guidance,
+                             boundary_anchors=None):
         features, logits = self._project(hidden, depth, stage_features)
         if self.copy_head is None or depth != 'deep':
             return logits
@@ -374,7 +388,8 @@ class SixLayerRewriter(nn.Module):
         positions = torch.arange(tokens.size(1), device=tokens.device)
         causal = positions[:, None] >= positions
         return self.copy_head(features, logits, self.copy_head.key(features), tokens,
-                              source[:, None, :] & causal, self._copy_bias(word_guidance))
+                              source[:, None, :] & causal, self._copy_bias(word_guidance),
+                              boundary_anchors=boundary_anchors, query_positions=positions)
 
     def _prediction_features(self, hidden, layer):
         if self.mid_predictions is None:
@@ -452,13 +467,25 @@ class SixLayerRewriter(nn.Module):
                 self.word_fusion is None or word_guidance.shape != expected):
             raise ValueError(f'Expected word guidance with shape {expected}')
 
-    def sequence_logits(self, tokens, mask, segments=None, *, depth=None, word_guidance=None):
+    def _validate_boundary_anchors(self, tokens, boundary_anchors):
+        if boundary_anchors is None and not self.config.span_boundary_pointer:
+            return
+        if (not self.config.span_boundary_pointer or boundary_anchors is None
+                or boundary_anchors.shape != (tokens.size(0), self.config.edit_position_count)
+                or boundary_anchors.dtype != torch.long):
+            raise ValueError('Expected source token anchors for every supported edit boundary')
+
+    def sequence_logits(self, tokens, mask, segments=None, *, depth=None, word_guidance=None,
+                        boundary_anchors=None):
         depth = self._resolve_depth(depth)
         self._validate_guidance(tokens, word_guidance)
+        if depth == 'deep':
+            self._validate_boundary_anchors(tokens, boundary_anchors)
         stage_features = {} if self.final_fusion is not None and depth == 'deep' else None
         hidden = self._encode(self._embed_sequence(tokens, mask, segments), mask, 0,
                               NEURAL_DEPTHS[depth], word_guidance, stage_features=stage_features)
-        return self._sequence_projection(hidden, depth, stage_features, tokens, mask, segments, word_guidance)
+        return self._sequence_projection(hidden, depth, stage_features, tokens, mask, segments, word_guidance,
+                                         boundary_anchors)
 
     def word_logits(self, tokens, mask, segments, focus, allowed, *, refine=True):
         """Read the separate word windows used by earlier joint checkpoints."""
@@ -513,8 +540,10 @@ class SixLayerRewriter(nn.Module):
         return outputs, torch.stack(guides, dim=2)
 
     def _labeled_outputs(self, input_ids, attention_mask, labels, depths, word_guidance, label_weights=None,
-                         *, source_focus=None):
+                         *, source_focus=None, boundary_anchors=None, edit_special_ids=()):
         self._validate_guidance(input_ids, word_guidance)
+        if 'deep' in depths:
+            self._validate_boundary_anchors(input_ids, boundary_anchors)
         if label_weights is not None and label_weights.shape != labels.shape:
             raise ValueError('Label weights must match target IDs')
         sources = [row[mask.bool()] for row, mask in zip(input_ids, attention_mask)]
@@ -544,23 +573,30 @@ class SixLayerRewriter(nn.Module):
             if guidance is not None:
                 guidance[i, :boundary] = word_guidance[i, attention_mask[i].bool()]
         hidden = self._embed_sequence(tokens, mask, segments, focus)
-        expected = expected[:, 1:].reshape(-1)
+        expected = expected[:, 1:]
         if weights is not None:
-            weights = weights[:, 1:].reshape(-1)
+            weights = weights[:, 1:]
         outputs = {}
         start = 0
         stage_features = {} if self.final_fusion is not None and 'deep' in depths else None
         for depth in depths:
             stop = NEURAL_DEPTHS[depth]
             hidden = self._encode(hidden, mask, start, stop, guidance, stage_features=stage_features)
-            logits = self._sequence_projection(hidden, depth, stage_features, tokens, mask, segments, guidance)
-            loss_fn = F.nll_loss if self.copy_head is not None and depth == 'deep' else F.cross_entropy
-            next_logits = logits[:, :-1].reshape(-1, logits.size(-1))
-            if weights is not None and depth == 'deep':
-                token_loss = loss_fn(next_logits, expected, ignore_index=-100, reduction='none')
-                loss = (token_loss * weights).sum() / weights.sum()
+            logits = self._sequence_projection(hidden, depth, stage_features, tokens, mask, segments, guidance,
+                                               boundary_anchors)
+            if self.config.span_boundary_pointer and depth == 'deep':
+                counts = (boundary_anchors >= 0).sum(1) - 1
+                loss = constrained_edit_loss(logits[:, :-1], tokens[:, :-1], expected, counts, self.config,
+                                             edit_special_ids, weights)
             else:
-                loss = loss_fn(next_logits, expected, ignore_index=-100)
+                loss_fn = F.nll_loss if self.copy_head is not None and depth == 'deep' else F.cross_entropy
+                next_logits = logits[:, :-1].reshape(-1, logits.size(-1))
+                targets = expected.reshape(-1)
+                if weights is not None and depth == 'deep':
+                    token_loss = loss_fn(next_logits, targets, ignore_index=-100, reduction='none')
+                    loss = (token_loss.reshape_as(weights) * weights).sum() / weights.sum()
+                else:
+                    loss = loss_fn(next_logits, targets, ignore_index=-100)
             outputs[depth] = CausalLMOutput(loss=loss, logits=logits)
             start = stop
         return outputs
@@ -587,19 +623,21 @@ class SixLayerRewriter(nn.Module):
         return F.cross_entropy(logits[:, :-1, :self.config.text_vocab_size].transpose(1, 2), targets)
 
     def sequence_losses(self, input_ids, attention_mask, labels, word_guidance=None, label_weights=None,
-                        edit_labels=None, edit_label_weights=None):
+                        edit_labels=None, edit_label_weights=None, boundary_anchors=None, edit_special_ids=()):
         """Compute the auxiliary sentence and final rewrite objectives."""
         if self.config.span_edits:
             return {depth: self(input_ids, attention_mask, labels, depth=depth, word_guidance=word_guidance,
                                 label_weights=label_weights, edit_labels=edit_labels,
-                                edit_label_weights=edit_label_weights).loss
+                                edit_label_weights=edit_label_weights, boundary_anchors=boundary_anchors,
+                                edit_special_ids=edit_special_ids).loss
                     for depth in self.sentence_depths}
         outputs = self._labeled_outputs(input_ids, attention_mask, labels, self.sentence_depths,
                                         word_guidance, label_weights)
         return {depth: output.loss for depth, output in outputs.items()}
 
     def forward(self, input_ids, attention_mask, labels=None, *, depth=None, word_guidance=None,
-                label_weights=None, edit_labels=None, edit_label_weights=None, **kwargs):
+                label_weights=None, edit_labels=None, edit_label_weights=None, boundary_anchors=None,
+                edit_special_ids=(), **kwargs):
         depth = self._resolve_depth(depth)
         if self.config.span_edits and depth == 'deep' and (labels is not None or edit_labels is not None):
             if edit_labels is None or label_weights is not None:
@@ -608,11 +646,13 @@ class SixLayerRewriter(nn.Module):
             label_weights = edit_label_weights
         if labels is None:
             return CausalLMOutput(logits=self.sequence_logits(input_ids, attention_mask, depth=depth,
-                                                            word_guidance=word_guidance))
-        return self._labeled_outputs(input_ids, attention_mask, labels, (depth,), word_guidance, label_weights)[depth]
+                                                            word_guidance=word_guidance,
+                                                            boundary_anchors=boundary_anchors))
+        return self._labeled_outputs(input_ids, attention_mask, labels, (depth,), word_guidance, label_weights,
+                                     boundary_anchors=boundary_anchors, edit_special_ids=edit_special_ids)[depth]
 
     def step(self, tokens, positions, segments, valid, states, *, depth=None, word_guidance=None, copy_scale=1.,
-             focus=None):
+             focus=None, boundary_anchors=None):
         depth = self._resolve_depth(depth)
         hidden = self.token_embedding(tokens) + self.position_embedding(positions) + self.segment_embedding(segments)
         if focus is not None:
@@ -642,7 +682,8 @@ class SixLayerRewriter(nn.Module):
                                for past, current in zip(states[layer_count], memory, strict=True))
             keys, source_tokens, allowed, source_bias = memory
             logits = self.copy_head(features[:, None], logits[:, None], keys, source_tokens, allowed[:, None],
-                                    source_bias if self.config.contextual_edits else None, copy_scale=copy_scale)[:, 0]
+                                    source_bias if self.config.contextual_edits else None, copy_scale=copy_scale,
+                                    boundary_anchors=boundary_anchors)[:, 0]
             updated.append(memory)
         return logits, updated
 
@@ -655,7 +696,8 @@ class SixLayerRewriter(nn.Module):
     @torch.no_grad()
     def generate(self, input_ids, attention_mask, max_new_tokens=128, num_beams=1,
                  do_sample=False, early_stopping=False, *, depth=None, word_guidance=None,
-                 edit_unit_counts=None, span_copy_scale=1., source_focus=None, **kwargs):
+                 edit_unit_counts=None, span_copy_scale=1., source_focus=None, boundary_anchors=None,
+                 edit_special_ids=(), **kwargs):
         replacement = source_focus is not None
         if replacement:
             self._validate_replacement_focus(input_ids, attention_mask, source_focus)
@@ -674,9 +716,10 @@ class SixLayerRewriter(nn.Module):
             raise ValueError('Requested generation exceeds position capacity')
         decoder = None
         if self.config.span_edits and not replacement:
+            self._validate_boundary_anchors(input_ids, boundary_anchors)
             if edit_unit_counts is None or max_new_tokens < 2:
                 raise ValueError('Span edits require source word counts and at least two generation tokens')
-            decoder = EditProgramDecoder(self.config, edit_unit_counts, input_ids.device)
+            decoder = EditProgramDecoder(self.config, edit_unit_counts, input_ids.device, special_ids=edit_special_ids)
             if decoder.counts.shape != lengths.shape or not (
                     (decoder.counts >= 0) & (decoder.counts < self.config.edit_position_count)).all():
                 raise ValueError('Expected one supported edit word count per source')
@@ -696,11 +739,13 @@ class SixLayerRewriter(nn.Module):
         output = [torch.full_like(lengths, self.config.bos_token_id)]
         if replacement:
             logits, states = self.step(output[0], lengths, torch.ones_like(lengths), ~finished, states, depth=depth)
+            replacement_allowed = payload_vocabulary(self.config, edit_special_ids, input_ids.device)
+            replacement_allowed[self.config.eos_token_id] = True
         for index in range(max_new_tokens):
             if decoder is None:
                 logits[:, self.config.pad_token_id] = -torch.inf
                 if replacement:
-                    logits[:, self.config.bos_token_id] = -torch.inf
+                    logits = logits.masked_fill(~replacement_allowed, -torch.inf)
                 token = logits.argmax(-1)
             else:
                 token = decoder.choose(logits, first=index == 0, remaining=max_new_tokens - index)
@@ -710,5 +755,6 @@ class SixLayerRewriter(nn.Module):
             if finished.all():
                 break
             logits, states = self.step(token, lengths + index + int(replacement), torch.ones_like(lengths),
-                                        ~finished, states, depth=depth, copy_scale=span_copy_scale)
+                                        ~finished, states, depth=depth, copy_scale=span_copy_scale,
+                                        boundary_anchors=boundary_anchors)
         return torch.stack(output, 1)

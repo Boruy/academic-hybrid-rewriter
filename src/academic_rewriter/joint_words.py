@@ -397,7 +397,8 @@ class OpenVocabularyWordTask:
                 mask = encoding['attention_mask'][rows].to(self.device)
                 budget = min(self.max_length + 1, self.model.config.max_positions - int(mask.sum(1).max()) - 1)
                 sequences = self.model.generate(tokens, mask, max_new_tokens=budget,
-                                                source_focus=focus[chosen].to(self.device))
+                                                source_focus=focus[chosen].to(self.device),
+                                                edit_special_ids=self.special_ids)
                 eos = self.model.config.eos_token_id
                 for index, sequence in zip(chosen, sequences.tolist(), strict=True):
                     if eos not in sequence:

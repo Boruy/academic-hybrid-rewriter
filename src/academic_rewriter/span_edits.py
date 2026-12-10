@@ -4,6 +4,7 @@ from itertools import accumulate
 import re
 
 import torch
+from torch.nn import functional as F
 
 from .lexical import LexicalEdit
 
@@ -14,6 +15,26 @@ _WORD_UNITS = re.compile(r'\s*\S+|\s+\Z')
 def word_units(text):
     """Split before whole words, retaining whitespace and attached punctuation."""
     return _WORD_UNITS.findall(text)
+
+
+def span_boundary_anchors(sources, encoding, config):
+    """Map each boundary to the last subword on its right, or to source EOS."""
+    offsets = encoding['offset_mapping'].tolist()
+    lengths = encoding['attention_mask'].sum(1).tolist()
+    anchors = torch.full((len(sources), config.edit_position_count), -1, dtype=torch.long)
+    for row, (text, spans, length) in enumerate(zip(sources, offsets, lengths, strict=True)):
+        units = list(_WORD_UNITS.finditer(text))
+        if len(units) >= config.edit_position_count:
+            raise ValueError('Source exceeds the edit boundary capacity')
+        subwords = [(index, start, end) for index, (start, end) in enumerate(spans[:length]) if end > start]
+        for boundary, unit in enumerate(units):
+            anchor = max((index for index, start, end in subwords if start < unit.end() and end > unit.start()),
+                         default=-1)
+            if anchor < 0 and unit.group().strip():
+                raise ValueError('Cannot align a source word to byte-level subwords')
+            anchors[row, boundary] = anchor if anchor >= 0 else length - 1
+        anchors[row, len(units)] = length - 1
+    return anchors
 
 
 def encode_edit_program(source, reference, tokenizer, config, max_length):
@@ -105,36 +126,82 @@ def apply_edit_program(source, tokens, tokenizer, config):
     return prediction, edits
 
 
+def payload_vocabulary(config, special_ids, device):
+    mask = torch.ones(config.text_vocab_size, dtype=torch.bool, device=device)
+    excluded = {*special_ids, config.pad_token_id, config.bos_token_id, config.eos_token_id}
+    mask[[token for token in excluded if 0 <= token < config.text_vocab_size]] = False
+    return mask
+
+
+def _allowed_edit_tokens(config, payload_ids, counts, minimum, await_stop, in_payload, needs_payload,
+                         *, remaining=None):
+    allow_text = in_payload[:, None] & payload_ids
+    allow_text[:, config.eos_token_id] = ~(await_stop | needs_payload)
+    boundaries = torch.arange(config.edit_position_count, device=counts.device)
+    maximum = counts
+    if remaining is not None:
+        if remaining < 4:
+            # A start at the final boundary requires at least one inserted token.
+            maximum = counts - (~await_stop).long()
+        if remaining < 3:
+            minimum = minimum + await_stop.long()
+    allow_range = (boundaries >= minimum[:, None]) & (boundaries <= maximum[:, None]) & ~needs_payload[:, None]
+    if remaining is not None and remaining < 3:
+        allow_range &= await_stop[:, None]
+    return torch.cat((allow_text, allow_range), dim=-1)
+
+
+def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(), weights=None):
+    """Normalize teacher-forced P4 predictions over legal continuations after BOS."""
+    selected = (targets != -100) & (targets != config.bos_token_id)
+    is_boundary = prefix >= config.text_vocab_size
+    boundary_count = is_boundary.cumsum(1)
+    indices = torch.arange(prefix.size(1), device=prefix.device).expand_as(prefix)
+    latest = indices.masked_fill(~is_boundary, 0).cummax(1).values
+    previous = F.pad(latest[:, :-1], (1, 0)).gather(1, latest)
+    stop = prefix.gather(1, latest) - config.text_vocab_size
+    start = prefix.gather(1, previous) - config.text_vocab_size
+    await_stop = boundary_count.remainder(2).bool()
+    in_payload = (boundary_count > 0) & ~await_stop
+    needs_payload = in_payload & is_boundary & (start == stop)
+    minimum = torch.where(await_stop, stop, torch.maximum(stop, start + 1)).clamp_min(0)
+    allowed = _allowed_edit_tokens(config, payload_vocabulary(config, special_ids, prefix.device),
+                                   counts[:, None].expand_as(prefix)[selected], minimum[selected],
+                                   await_stop[selected], in_payload[selected], needs_payload[selected])
+    scores = logits[selected].masked_fill(~allowed, -torch.inf)
+    if weights is None:
+        return F.cross_entropy(scores, targets[selected])
+    weights = weights[selected]
+    losses = F.cross_entropy(scores, targets[selected], reduction='none')
+    return (losses * weights).sum() / weights.sum()
+
+
 class EditProgramDecoder:
     """Mask the output vocabulary to enforce ordered, nonoverlapping edit records."""
 
-    def __init__(self, config, counts, device):
+    def __init__(self, config, counts, device, *, special_ids=()):
         self.config = config
         self.counts = torch.as_tensor(counts, dtype=torch.long, device=device)
-        self.boundaries = torch.arange(config.edit_position_count, device=device)
-        self.text_ids = torch.arange(config.text_vocab_size, device=device)
+        self.payload_ids = payload_vocabulary(config, special_ids, device)
         self.start = torch.zeros_like(self.counts)
         self.next_start = torch.zeros_like(self.counts)
         self.await_stop = torch.zeros_like(self.counts, dtype=torch.bool)
         self.in_payload = torch.zeros_like(self.await_stop)
+        self.needs_payload = torch.zeros_like(self.await_stop)
 
     def choose(self, logits, *, first, remaining):
         if first:
             return torch.full_like(self.counts, self.config.bos_token_id)
-        base = self.config.text_vocab_size
-        allow_text = self.in_payload[:, None] & (self.text_ids != self.config.pad_token_id)
-        allow_text = allow_text & (self.text_ids != self.config.bos_token_id)
-        allow_text[:, self.config.eos_token_id] = ~self.await_stop
         minimum = torch.where(self.await_stop, self.start, self.next_start)
-        allow_range = (self.boundaries >= minimum[:, None]) & (self.boundaries <= self.counts[:, None])
-        allow_range = allow_range & (self.await_stop | (remaining >= 3))[:, None]
-        allowed = torch.cat((allow_text, allow_range), dim=-1)
+        allowed = _allowed_edit_tokens(self.config, self.payload_ids, self.counts, minimum, self.await_stop,
+                                       self.in_payload, self.needs_payload, remaining=remaining)
         token = logits.masked_fill(~allowed, -torch.inf).argmax(-1)
 
-        boundary = token - base
+        boundary = token - self.config.text_vocab_size
         is_boundary = boundary >= 0
         finishes_range = is_boundary & self.await_stop
         starts_range = is_boundary & ~self.await_stop
+        self.needs_payload = finishes_range & (boundary == self.start)
         self.next_start = torch.where(finishes_range, torch.maximum(boundary, self.start + 1), self.next_start)
         self.start = torch.where(starts_range, boundary, self.start)
         self.await_stop = torch.where(is_boundary, starts_range, self.await_stop)

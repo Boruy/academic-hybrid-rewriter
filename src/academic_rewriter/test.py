@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 import csv
 from dataclasses import asdict
+from difflib import SequenceMatcher
 import json
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from .lexical import evaluate_lexical, read_lexical_evaluation
 from .rewrite import generate_predictions, load_checkpoint
 from .run import batch, file_hash, read_rows, target_token_count
 from .six_layer import NEURAL_DEPTHS, WORD_LAYERS
+from .span_edits import word_units
 
 
 def parser():
@@ -64,8 +66,11 @@ def sentence_metrics(predictions, depth, cross_entropy):
         metrics['fact_error_counts'] = dict(Counter(row['fact_error'] for row in predictions if row.get('fact_error')))
     if predictions and 'edit_status' in predictions[0]:
         edits = [edit for row in predictions for edit in row['edits']]
+        reference_operations = Counter(dict(insert=0, delete=0, replace=0))
         matched = missed = extra = 0
         for row in predictions:
+            alignment = SequenceMatcher(None, word_units(row['source']), word_units(row['reference']), autojunk=False)
+            reference_operations.update(kind for kind, *_ in alignment.get_opcodes() if kind != 'equal')
             reference = changed_source_spans(row['source'], row['reference'])
             predicted = changed_source_spans(row['source'], row['prediction'])
             matched += len(reference & predicted)
@@ -78,6 +83,7 @@ def sentence_metrics(predictions, depth, cross_entropy):
                 delete=sum(not edit['target'] for edit in edits),
                 replace=sum(bool(edit['source']) and bool(edit['target']) for edit in edits),
             ),
+            reference_edit_operation_counts=dict(reference_operations),
             deletion_only_count=sum(bool(row['edits']) and all(not edit['target'] for edit in row['edits'])
                                     for row in predictions),
             unchanged_when_reference_changed_count=sum(
@@ -89,6 +95,9 @@ def sentence_metrics(predictions, depth, cross_entropy):
                 recall=matched / (matched + missed) if matched + missed else None,
             ),
         )
+    if predictions and all('guarded_prediction' in row for row in predictions):
+        metrics['guarded_rewrite'] = evaluate([dict(row, prediction=row['guarded_prediction']) for row in predictions])
+        metrics['fallback_counts'] = dict(Counter(row['fallback'] for row in predictions if row['fallback']))
     return metrics
 
 
@@ -137,6 +146,8 @@ def run(args):
     denominators = dict.fromkeys(depths, 0)
     columns = (['id', 'source', 'reference', 'shallow_prediction', 'medium_prediction', 'deep_prediction']
                if compare_depths else ['id', 'source', 'prediction', 'reference'])
+    if model.config.span_edits:
+        columns.extend(('guarded_prediction', 'fallback'))
     with (
         (out/'predictions.jsonl').open('w', encoding='utf8', newline='\n') as stream,
         (out/'predictions.csv').open('w', encoding='utf-8-sig', newline='') as csv_stream,
@@ -226,6 +237,9 @@ def run(args):
                    test_set_used=args.split=='test')
     if model.config.span_edits:
         metrics['span_copy_scale'] = args.span_copy_scale
+        metrics['span_boundary_pointer'] = model.config.span_boundary_pointer
+        metrics['span_loss_protocol'] = ('legal_continuations_after_bos' if model.config.span_boundary_pointer
+                                         else 'full_vocabulary')
     (out/'metrics.json').write_text(json.dumps(metrics, indent=2, ensure_ascii=False), encoding='utf8', newline='\n')
     print(json.dumps(metrics, indent=2, ensure_ascii=False), flush=True)
     print(f'Evaluation complete. Results: {out.resolve()}', flush=True)

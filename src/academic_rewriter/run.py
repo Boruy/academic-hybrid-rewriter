@@ -10,7 +10,7 @@ from .joint_words import checkpoint_word_task, edit_target_weights, word_replace
 from .lexical import read_lexical_training
 from .rewrite import generate_predictions
 from .six_layer import CHECKPOINT_DEPTHS, MIDDLE_BLOCKS, RECURRENT_BLOCKS, SixLayerConfig, SixLayerRewriter
-from .span_edits import edit_labels, span_payload_weights
+from .span_edits import edit_labels, span_boundary_anchors, span_payload_weights
 
 def read_rows(path): return [json.loads(s) for s in Path(path).read_text(encoding='utf8').splitlines() if s.strip()]
 
@@ -60,7 +60,9 @@ def _prepare_batch(rows, tokenizer, device, max_length, word_task=None, *, model
     sources = [r['source'] for r in rows]
     span_mode = model_config is not None and model_config.span_edits
     limits = {} if span_mode else dict(truncation=True, max_length=max_length)
-    x = tokenizer(sources, padding=True, return_tensors='pt', return_offsets_mapping=word_task is not None, **limits)
+    pointer = span_mode and model_config.span_boundary_pointer
+    x = tokenizer(sources, padding=True, return_tensors='pt',
+                  return_offsets_mapping=word_task is not None or pointer, **limits)
     y = tokenizer([r['target'] for r in rows], padding=True, return_tensors='pt',
                   return_offsets_mapping=edit_weight > 1., **limits)
     labels = y['input_ids'].masked_fill(y['input_ids'] == tokenizer.pad_token_id, -100)
@@ -70,6 +72,9 @@ def _prepare_batch(rows, tokenizer, device, max_length, word_task=None, *, model
         if max(x['input_ids'].size(1), labels.size(1)) > max_length:
             raise ValueError('Span editing requires the complete source and reference within max-length')
         inputs['edit_labels'] = edit_labels(rows, tokenizer, model_config, max_length).to(device)
+        if pointer:
+            inputs['boundary_anchors'] = span_boundary_anchors(sources, x, model_config).to(device)
+            inputs['edit_special_ids'] = tuple(tokenizer.all_special_ids)
         if span_payload_weight > 1.:
             inputs['edit_label_weights'] = span_payload_weights(inputs['edit_labels'], model_config, span_payload_weight)
     if edit_weight > 1.:
@@ -88,7 +93,9 @@ def batch(rows, tokenizer, device, max_length, word_task=None, *, model_config=N
 
 def target_token_count(inputs, depth):
     labels = inputs.get('edit_labels', inputs['labels']) if depth == 'deep' else inputs['labels']
-    return (labels != -100).sum().item()
+    count = (labels != -100).sum().item()
+    # The constrained program loss begins after the forced BOS of each target.
+    return count - labels.size(0) if depth == 'deep' and 'boundary_anchors' in inputs else count
 
 def pretrain_language_model(model, tokenizer, device, args, held_out):
     """Run an optional causal language-model phase on local plain text."""
@@ -246,6 +253,9 @@ def run(args):
     if open_words:
         args.word_data = None
     span_mode = bool(args.span_edits) or (six_config.span_edits if parent else False)
+    pointer_mode = bool(args.span_boundary_pointer) or (six_config.span_boundary_pointer if parent else False)
+    if pointer_mode and not (span_mode and (six_config.source_copy if parent else args.source_copy)):
+        raise ValueError('span-boundary-pointer requires span edits and source copying')
     if args.span_payload_weight != 1. and not span_mode:
         raise ValueError('span-payload-weight requires span edits')
     upgrade_spans = parent is not None and span_mode and not six_config.span_edits
@@ -294,9 +304,13 @@ def run(args):
             candidate_guidance=depth == 'joint' and args.word_guidance in (None, 'candidates'),
             self_conditioned_guidance=args.word_guidance == 'self-conditioned', open_vocabulary_words=open_words,
             source_copy=bool(args.source_copy), contextual_edits=bool(args.contextual_edits), span_edits=span_mode,
-            recurrent_block=args.recurrent_block or 'rnn', middle_block=args.middle_block or 'transformer')
+            recurrent_block=args.recurrent_block or 'rnn', middle_block=args.middle_block or 'transformer',
+            span_boundary_pointer=pointer_mode)
     elif upgrade_spans:
-        six_config = replace(six_config, span_edits=True, vocab_size=len(tokenizer) + six_config.max_positions // 2)
+        six_config = replace(six_config, span_edits=True, vocab_size=len(tokenizer) + six_config.max_positions // 2,
+                             span_boundary_pointer=pointer_mode)
+    elif pointer_mode and not six_config.span_boundary_pointer:
+        six_config = replace(six_config, span_boundary_pointer=True)
     if open_words and not isinstance(tokenizer.backend_tokenizer.decoder, decoders.ByteLevel):
         raise ValueError('Open-vocabulary words require a byte-level tokenizer')
     tokenizer.padding_side='right'; tokenizer.save_pretrained(out/'tokenizer')
@@ -526,6 +540,10 @@ def run(args):
                   added_edit_boundary_embeddings=six_config.edit_position_count if upgrade_spans else 0)
     if span_mode:
         result['span_payload_weight'] = args.span_payload_weight
+        result['span_boundary_pointer'] = six_config.span_boundary_pointer
+    if six_config.span_boundary_pointer:
+        result['checkpoint_selection_metric'] = 'Fused final validation cross-entropy over legal continuations after BOS'
+        result['cross_entropy_comparability'] = 'Compare P4 CE only within the same tokenizer and span loss protocol.'
     torch.save(model.state_dict(),out/'weights.pt')
     for name, data in [('training_log.json', log), ('validation_log.json', validation_history),
                        ('validation_examples.json', predictions)]:
@@ -577,6 +595,8 @@ def parser():
                    help='Learn edit positions from real sentence pairs and guide source copying.')
     p.add_argument('--span-edits', action=argparse.BooleanOptionalAction,
                    help='Train P4 to emit ordered whole-word edits. Compatible fused checkpoints can be adapted.')
+    p.add_argument('--span-boundary-pointer', action='store_true',
+                   help='Score P4 boundaries against source words, with loss over legal continuations after BOS')
     p.add_argument('--d-model',type=int,default=192,help='Six-layer hidden width')
     p.add_argument('--attention-heads',type=int,default=4,help='Six-layer attention head count')
     p.add_argument('--ffn-dim',type=int,default=768,help='Six-layer Transformer feed-forward width')

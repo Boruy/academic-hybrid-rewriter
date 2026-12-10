@@ -70,11 +70,39 @@ Set-Location -LiteralPath 'P:\MLProject'
     --output runs/six_layer_joint_v9_v4_open_vocabulary_pretrained_finetune
 ```
 
+## Fine-tune with source-conditioned edit boundaries
+
+The saved v9 test run produced 393 one-unit replacements and no insertions or deletions across 460 TETRA sentences. Whole-word alignment of the references found 167 insertions and 94 deletions. Source edit-position recall was 3.0%. The boundary pointer gives P4 direct access to a representation of each possible source boundary, and the constrained loss trains it on the continuations available at decoding time. [Boundary selection](LexiFAR_Architecture.md#source-conditioned-boundary-selection)
+
+Start a new run from the completed v9 fine-tuning checkpoint. The command uses the prepared v4 corpus, seed 42 and 2,000 optimizer updates. It selects the checkpoint by unweighted P4 validation cross-entropy over legal continuations after BOS. Compare that loss across runs using the same loss protocol. Use the paired validation outputs to compare raw edit-position precision and recall, insertion and deletion counts, guarded output and the copy-input baseline.
+
+```powershell
+& {
+    Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
+    $python = '.\.venv\Scripts\python.exe'
+    $parent = 'runs/six_layer_joint_v9_v4_open_vocabulary_pretrained_finetune'
+    $updated = 'runs/six_layer_joint_v9_v4_span_boundary_pointer'
+    if (-not (Test-Path -LiteralPath "$parent/result.json" -PathType Leaf)) {
+        throw 'Complete the v9 fine-tuning run first.'
+    }
+    & $python scripts/train_six_layer.py --init-checkpoint $parent --span-boundary-pointer --output $updated --log-every 50
+    if ($LASTEXITCODE -ne 0) { throw 'Boundary pointer fine-tuning failed. See the output above.' }
+    foreach ($checkpoint in @($parent, $updated)) {
+        & $python -m academic_rewriter.test --checkpoint $checkpoint --data '.cache/academic-pairs-v4' `
+            --split validation --batch-size 8 --max-new-tokens 194 `
+            --output "$checkpoint/evaluation/validation-194-boundary-comparison"
+        if ($LASTEXITCODE -ne 0) { throw "Validation failed for $checkpoint. See the output above." }
+    }
+}
+```
+
+Fine-tuning and validation comparison are pending. The comparison measures the effect of the adapted checkpoint as a whole, including the additional updates. The existing TETRA test run has been inspected and can be used for diagnostics.
+
 ## Test the selected checkpoint
 
 Evaluate the full TETRA test split after training completes. The command writes `predictions.csv`, `predictions.jsonl` and `metrics.json` to `evaluation/test-194/` inside the checkpoint directory. `metrics.json` includes the TETRA result and copy-input baseline under `by_source_corpus`.
 
-The command below evaluates the run initialized from saved pretraining weights. Set `$checkpoint` to `runs/six_layer_joint_v9_v4_open_vocabulary` to evaluate the standard run from random weights.
+The command below evaluates the run initialized from saved pretraining weights. Set `$checkpoint` to `runs/six_layer_joint_v9_v4_span_boundary_pointer` to evaluate the boundary pointer after validation, or to `runs/six_layer_joint_v9_v4_open_vocabulary` to evaluate the standard run from random weights. Use a separate `--output` directory to retain a previous evaluation of the same checkpoint.
 
 ```powershell
 & {

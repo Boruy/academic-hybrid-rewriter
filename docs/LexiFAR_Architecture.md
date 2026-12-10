@@ -40,6 +40,12 @@ With `span_edits` enabled, P3 keeps the auxiliary sentence target and P4 predict
 
 The supervised program aligns the source and reference at these unit boundaries. The model reserves IDs for source boundaries after its byte-level text vocabulary. E1–E3 continue to guide the backbone, and the P4 decoder selects the final ranges in source order. The renderer validates the complete program, copies unselected source slices literally, and rejects edit programs that join neighboring words across a slice boundary. Replacement text within a selected range still uses subword generation.
 
+### Source-conditioned boundary selection
+
+Training with `--span-boundary-pointer` anchors each boundary before a source unit to that unit's final subword. The final boundary uses the source EOS representation. P4 reuses the copy head's query and key projections to add a source-dependent score to each boundary logit. Training and cached decoding use the same scores, and each position can only attend to anchors already in its prefix. Existing fused span checkpoints can initialize this mode with their saved weights. [Fine-tuning command](LexiFAR_Training.md#fine-tune-with-source-conditioned-edit-boundaries)
+
+The constrained P4 loss normalizes over the continuation tokens allowed by the current program state. It starts after the forced BOS and retains the training weight on payload tokens. A start boundary must be followed by a valid stop boundary. An insertion must generate text before it can end its record. The decoding budget reserves room for those required tokens, and tokenizer special IDs are excluded from payloads. An unfinished program still triggers source fallback.
+
 ## Generate a final rewrite
 
 Run this from an installed checkout after training the current checkpoint. Adjust the first `Set-Location` if your checkout is elsewhere. [Environment setup](Environment_Setup.md) · [Current training command](LexiFAR_Training.md#train-with-open-vocabulary-word-guidance)
@@ -48,7 +54,7 @@ Run this from an installed checkout after training the current checkpoint. Adjus
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v9_v4_open_vocabulary'
+    $checkpoint = 'runs/six_layer_joint_v9_v4_open_vocabulary_pretrained_finetune'
     $sentence = 'The proposed method gets better results than the baseline.'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
         throw 'Complete the current v9 training workflow before rewriting.'
@@ -58,11 +64,11 @@ Run this from an installed checkout after training the current checkpoint. Adjus
 }
 ```
 
-V9 checkpoints record their open-vocabulary mode and stage layout in `six_layer_config.json`. The single-sentence command returns the source and records the fallback reason when an edit program fails or changes a protected expression. To run the word detector and replacement decoder directly, add `--depth shallow` and omit `--max-new-tokens` and `--span-copy-scale`.
+V9 checkpoints record their open-vocabulary mode, stage layout and optional boundary pointer in `six_layer_config.json`. The single-sentence command returns the source and reports the fallback reason when an edit program fails or changes a protected expression, including explicit negation markers. To run the word detector and replacement decoder directly, add `--depth shallow` and omit `--max-new-tokens` and `--span-copy-scale`.
 
 ## Test the fused rewrite
 
-Training selects the checkpoint on the TETRA validation split. The test command evaluates the selected checkpoint on the disjoint TETRA test split. The CSV and JSONL align each raw prediction with the source and reference. JSONL includes token and edit diagnostics, and `metrics.json` reports final sentence metrics and a copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
+Training selects the checkpoint on the TETRA validation split. The test command evaluates the selected checkpoint on the disjoint TETRA test split. CSV and JSONL align each raw prediction and guarded output with the source and reference. JSONL includes token and edit diagnostics. `metrics.json` reports the result for raw and guarded output, reference edit counts and the copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
 
 To audit internal word decisions, first place distinct, independently reviewed real cases at `.cache/reviewed_word_pairs.jsonl`. Each row needs `source` and `target`. A positive case replaces a single source word with nonempty text, which can contain multiple words. For retain cases, include `focus` and, for repeated words, `focus_start`. The result provides focused replacement accuracy, unnecessary edit rate and exact sentence accuracy.
 

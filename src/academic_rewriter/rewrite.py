@@ -17,6 +17,7 @@ _NUMBER_WORDS = frozenset(
 )
 _WORDS = re.compile(r'\w+')
 _IDENTIFIERS = re.compile(r'\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*\b')
+_NEGATION = re.compile(r"\b(?:not|cannot|never|no|neither|nor|without)\b|n['’]t\b")
 _NUMERIC_RELATIONS = re.compile(
     r'\b(?:up\s*to|at\s+(?:least|most)|(?:(?:times|fold)\s+)?'
     r'(?:faster|slower|higher|lower|greater|smaller|more|less|better|worse)\s+than)\b'
@@ -51,6 +52,12 @@ def span_fact_error(source, candidate):
     revised = Counter(term.casefold() for term in candidate_terms)
     if any(original[term] != revised[term] for term in protected):
         return 'changed_technical_identifier'
+    source_negation, candidate_negation = (
+        Counter('not' if word in ("n't", 'n’t', 'cannot') else word for word in _NEGATION.findall(text.casefold()))
+        for text in (source, candidate)
+    )
+    if source_negation != candidate_negation:
+        return 'changed_negation'
     return None
 
 
@@ -83,10 +90,13 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
     from .span_edits import apply_edit_program, word_units
 
     edit_mode = model.config.span_edits
-    counts = [len(word_units(source)) for source in sources] if edit_mode else None
+    span_args = {}
+    if edit_mode:
+        span_args.update(edit_unit_counts=[len(word_units(source)) for source in sources],
+                         edit_special_ids=tokenizer.all_special_ids, boundary_anchors=inputs.get('boundary_anchors'))
     sequences = model.generate(input_ids=inputs['input_ids'], attention_mask=inputs['attention_mask'],
                                max_new_tokens=max_new_tokens, depth=depth, word_guidance=inputs.get('word_guidance'),
-                               edit_unit_counts=counts, span_copy_scale=span_copy_scale)
+                               span_copy_scale=span_copy_scale, **span_args)
     if not edit_mode:
         predictions = tokenizer.batch_decode(sequences, skip_special_tokens=True)
         return [(dict(prediction=text), tokens) for text, tokens in zip(predictions, sequences.tolist(), strict=True)]
@@ -104,6 +114,15 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
                 status = 'retain' if tokens[2] == model.config.eos_token_id else 'noop_edit'
             result = dict(prediction=prediction, edits=[asdict(edit) for edit in edits],
                           edit_error=None, fact_error=span_fact_error(source, prediction), edit_status=status)
+        if not result['prediction']:
+            fallback = 'empty_candidate'
+        elif model.config.eos_token_id not in tokens[1:]:
+            fallback = 'no_end_token'
+        elif result['edit_error']:
+            fallback = 'invalid_edit_program'
+        else:
+            fallback = result['fact_error']
+        result.update(guarded_prediction=source if fallback else result['prediction'], fallback=fallback)
         results.append((result, tokens))
     return results
 
@@ -113,6 +132,7 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
 
     from .joint_words import checkpoint_word_task
     from .six_layer import NEURAL_DEPTHS, WORD_LAYERS
+    from .span_edits import span_boundary_anchors
 
     device = torch.device(device or ('cuda' if torch.cuda.is_available() else 'cpu'))
     model, tokenizer, meta = load_checkpoint(checkpoint, device)
@@ -135,7 +155,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
                     active_sequence_layers=WORD_LAYERS, word_edits=[asdict(edit) for edit in edits])
     if depth not in model.sentence_depths:
         raise ValueError(f'{depth} generation is unavailable for a {config.depth} checkpoint')
-    inputs = tokenizer(text, return_tensors='pt', return_offsets_mapping=word_task is not None)
+    inputs = tokenizer(text, return_tensors='pt',
+                       return_offsets_mapping=word_task is not None or config.span_boundary_pointer)
     source_length = inputs['input_ids'].size(1)
     if source_length > meta['max_length']:
         raise ValueError(f'Source uses {source_length} tokens and exceeds the checkpoint input limit of {meta["max_length"]}')
@@ -149,17 +170,17 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
         model_inputs = dict(input_ids=inputs['input_ids'].to(device),
                             attention_mask=inputs['attention_mask'].to(device),
                             word_guidance=word_task.guidance([text], inputs) if word_task else None)
+        if config.span_boundary_pointer:
+            model_inputs['boundary_anchors'] = span_boundary_anchors([text], inputs, config).to(device)
         (generated, tokens), = generate_predictions(model, tokenizer, [text], model_inputs, budget, depth=depth,
                                                     span_copy_scale=span_copy_scale)
     candidate = generated['prediction'] if config.span_edits else generated['prediction'].strip()
-    if not candidate:
+    if config.span_edits:
+        fallback = generated['fallback']
+    elif not candidate:
         fallback = 'empty_candidate'
     elif config.eos_token_id not in tokens[1:]:
         fallback = 'no_end_token'
-    elif generated.get('edit_error'):
-        fallback = 'invalid_edit_program'
-    elif config.span_edits:
-        fallback = generated['fact_error']
     elif numbers(text) != numbers(candidate):
         fallback = 'changed_numbers'
     else:

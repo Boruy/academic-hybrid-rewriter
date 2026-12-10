@@ -12,19 +12,21 @@ from academic_rewriter.joint_words import word_replacements
 from academic_rewriter.rewrite import generate_predictions, load_checkpoint, rewrite_neural, span_fact_error
 from academic_rewriter.run import build_subword_tokenizer, parser, read_rows, run
 from academic_rewriter.six_layer import SixLayerConfig, SixLayerRewriter, SourceCopyHead
-from academic_rewriter.span_edits import EditProgramDecoder, apply_edit_program, encode_edit_program, span_payload_weights
+from academic_rewriter.span_edits import (EditProgramDecoder, apply_edit_program, constrained_edit_loss,
+                                          encode_edit_program, span_boundary_anchors, span_payload_weights)
 from academic_rewriter.test import parser as evaluation_parser, run as evaluate_checkpoint, sentence_metrics
 
 
 WORDS = [dict(source='We get access.', target='We gain access.', synthetic=True, split='train')]
 
 
-def config_for(tokenizer, *, span_edits=True):
+def config_for(tokenizer, *, span_edits=True, span_boundary_pointer=False):
     return SixLayerConfig(vocab_size=len(tokenizer) + (25 if span_edits else 0), d_model=16,
                           attention_heads=2, ffn_dim=32, dropout=0., max_positions=50,
                           depth='joint', prediction_stages=4, fuse_stage_outputs=True,
                           source_copy=True, contextual_edits=True, candidate_guidance=True,
-                          span_edits=span_edits, word_replacements=word_replacements(WORDS))
+                          span_edits=span_edits, span_boundary_pointer=span_boundary_pointer,
+                          word_replacements=word_replacements(WORDS))
 
 
 class SpanEditTests(unittest.TestCase):
@@ -60,12 +62,19 @@ class SpanEditTests(unittest.TestCase):
             base, bos, eos = config.text_vocab_size, config.bos_token_id, config.eos_token_id
             payload = tokenizer.encode('Keep', add_special_tokens=False)
             copied_edit = [bos, bos, base, base + 1, *payload, eos]
-            retain = [bos, bos, eos] + [config.pad_token_id] * (len(copied_edit) - 3)
-            model = SimpleNamespace(config=config, generate=lambda **kwargs: torch.tensor([retain, copied_edit]))
-            inputs = tokenizer([source, source], return_tensors='pt')
-            results = generate_predictions(model, tokenizer, [source, source], inputs, 24)
-            self.assertEqual([row['prediction'] for row, _ in results], [source, source])
-            self.assertEqual([row['edit_status'] for row, _ in results], ['retain', 'noop_edit'])
+            target = 'Keep no phrase.'
+            guarded_edit = [bos, *encode_edit_program(source, target, tokenizer, config, 24)]
+            programs = [[bos, bos, eos], copied_edit, guarded_edit]
+            width = max(map(len, programs))
+            sequences = torch.tensor([ids + [config.pad_token_id] * (width - len(ids)) for ids in programs])
+            model = SimpleNamespace(config=config, generate=lambda **kwargs: sequences)
+            sources = [source] * len(programs)
+            inputs = tokenizer(sources, return_tensors='pt')
+            results = generate_predictions(model, tokenizer, sources, inputs, 24)
+            self.assertEqual([row['prediction'] for row, _ in results], [source, source, target])
+            self.assertEqual([row['guarded_prediction'] for row, _ in results], sources)
+            self.assertEqual([row['edit_status'] for row, _ in results], ['retain', 'noop_edit', 'edited'])
+            self.assertEqual([row['fallback'] for row, _ in results], [None, None, 'changed_negation'])
 
     def test_scores_final_edit_positions_against_the_reference(self):
         row = dict(source='We get access to those datasets.', reference='We gain access to the datasets.',
@@ -85,6 +94,7 @@ class SpanEditTests(unittest.TestCase):
             ('We use the image features.', 'We use the VQA image features.', 'changed_technical_identifier'),
             ('This approach is upto 12 times faster than the baseline.',
              'This method is up to 12 times faster than the baseline.', None),
+            ("The model doesn't improve accuracy.", 'The model does not improve accuracy.', None),
             ('We use a corpus this kind.', 'We use a corpus of this kind.', None),
         ]
         for source, candidate, expected in cases:
@@ -131,7 +141,7 @@ class SpanEditTests(unittest.TestCase):
         config = SixLayerConfig(vocab_size=13, d_model=16, max_positions=10, depth='joint',
                                 prediction_stages=4, fuse_stage_outputs=True, span_edits=True,
                                 word_replacements=word_replacements(WORDS))
-        decoder = EditProgramDecoder(config, [2, 1], 'cpu')
+        decoder = EditProgramDecoder(config, [2, 1], 'cpu', special_ids=[3])
         base = config.text_vocab_size
 
         def choose(first_choices, second_choices, *, first=False, remaining=8):
@@ -144,8 +154,48 @@ class SpanEditTests(unittest.TestCase):
         self.assertEqual(choose([4], [4], first=True), [1, 1])
         self.assertEqual(choose([4, base + 1], [base + 3, base]), [base + 1, base])
         self.assertEqual(choose([base, 2, base + 2], [2, base]), [base + 2, base])
-        self.assertEqual(choose([base + 1, 4], [base, 5]), [4, 5])
+        self.assertEqual(choose([3, base + 1, 4], [2, base, 5]), [4, 5])
         self.assertEqual(choose([base + 2, 2], [base + 1, 2], remaining=2), [2, 2])
+
+    def test_constrained_loss_excludes_forced_bos_and_empty_insertions(self):
+        config = SixLayerConfig(vocab_size=13, d_model=16, max_positions=10, depth='joint',
+                                prediction_stages=4, fuse_stage_outputs=True, span_edits=True,
+                                word_replacements=word_replacements(WORDS))
+        boundary = config.text_vocab_size + 1
+        prefix = torch.tensor([[1, 4, 5, 2, 1, boundary, boundary, 4]])
+        targets = torch.tensor([[-100, -100, -100, 1, boundary, boundary, 4, 2]])
+        logits = torch.zeros(1, prefix.size(1), config.vocab_size, requires_grad=True)
+        loss = constrained_edit_loss(logits, prefix, targets, torch.tensor([2]), config, special_ids=[3])
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        self.assertEqual(logits.grad[0, 3].abs().sum().item(), 0.)  # Forced BOS.
+        self.assertEqual(logits.grad[0, 6, 2:4].abs().sum().item(), 0.)  # EOS and UNK inside an empty insertion.
+        self.assertLess(logits.grad[0, 6, 4].item(), 0.)
+        self.assertLess(logits.grad[0, 7, 2].item(), 0.)
+
+    def test_boundary_pointer_anchors_are_causal_and_match_cached_logits(self):
+        sources = ['Café adds two.', 'Keep.']
+        with tempfile.TemporaryDirectory() as directory:
+            tokenizer = build_subword_tokenizer([dict(source=source, target=source) for source in sources], directory)
+        config = config_for(tokenizer, span_boundary_pointer=True)
+        encoding = tokenizer(sources, padding=True, return_offsets_mapping=True, return_tensors='pt')
+        anchors = span_boundary_anchors(sources, encoding, config)
+        tokens, mask = encoding['input_ids'], encoding['attention_mask'].bool()
+        self.assertEqual((anchors >= 0).sum(1).tolist(), [4, 2])
+        self.assertEqual(anchors[0, 3].item(), int(mask[0].sum()) - 1)
+        self.assertEqual(anchors[1, 1].item(), int(mask[1].sum()) - 1)
+        model = SixLayerRewriter(config).eval()
+        with torch.no_grad():
+            full = model.sequence_logits(tokens, mask, boundary_anchors=anchors)
+            states = [None] * 6
+            for index in range(tokens.size(1)):
+                positions = tokens.new_full((len(sources),), index)
+                cached, states = model.step(tokens[:, index], positions, torch.zeros_like(positions), mask[:, index],
+                                            states, boundary_anchors=anchors)
+                valid = mask[:, index]
+                torch.testing.assert_close(cached[valid], full[valid, index], atol=1e-5, rtol=1e-5)
+            self.assertLess(full[0, 0, config.text_vocab_size].item(), -80.)
+            self.assertGreater(full[0, anchors[0, 0], config.text_vocab_size].item(), -80.)
 
     def test_adapt_a_fused_checkpoint_and_export_applied_edits(self):
         row = dict(id='sample', source='We use a corpus this kind.', target='We use a corpus of this kind.')
@@ -166,7 +216,8 @@ class SpanEditTests(unittest.TestCase):
             args = parser().parse_args(['--data', str(root), '--output', str(output), '--word-data', str(words),
                                         '--init-checkpoint', str(parent), '--span-edits', '--device', 'cpu',
                                         '--steps', '1', '--batch-size', '1', '--max-length', '24',
-                                        '--checkpoint-selection', 'final', '--span-payload-weight', '2'])
+                                        '--checkpoint-selection', 'final', '--span-payload-weight', '2',
+                                        '--span-boundary-pointer'])
             with contextlib.redirect_stdout(io.StringIO()):
                 result = run(args)
                 metrics = evaluate_checkpoint(evaluation_parser().parse_args([
@@ -177,15 +228,19 @@ class SpanEditTests(unittest.TestCase):
             self.assertEqual(saved.config.edit_position_count, 25)
             self.assertEqual(result['added_edit_boundary_embeddings'], 25)
             self.assertEqual(result['span_payload_weight'], 2.)
+            self.assertTrue(saved.config.span_boundary_pointer)
             self.assertEqual(before, (parent/'weights.pt').read_bytes())
             evaluated, = read_rows(output/'evaluation'/'validation-26-copy-scale-0.5'/'predictions.jsonl')
             single = rewrite_neural(row['source'], None, output, 'cpu', max_new_tokens=26, span_copy_scale=.5)
             self.assertEqual(single['prediction'], row['source'] if single['fallback'] else evaluated['prediction'])
             self.assertEqual(single['edits'], [] if single['fallback'] else evaluated['edits'])
+            self.assertEqual(single['prediction'], evaluated['guarded_prediction'])
             self.assertIn('edit_error', evaluated)
             self.assertEqual(single['fact_error'], evaluated['fact_error'])
             self.assertEqual(single['edit_status'], evaluated['edit_status'])
             self.assertIn('fact_error_counts', metrics)
+            self.assertEqual(metrics['reference_edit_operation_counts'], dict(insert=1, delete=0, replace=0))
+            self.assertIn('guarded_rewrite', metrics)
             self.assertEqual(metrics['span_copy_scale'], .5)
             self.assertEqual(sum(metrics['edit_status_counts'].values()), 1)
             self.assertNotIn('candidate', single)

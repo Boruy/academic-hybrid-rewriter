@@ -19,6 +19,8 @@
 
 词级推理按照 P3 的 `EDIT` 判定选取位置。替换解码时，将可学习的位置向量加到目标源词的子词嵌入，复用前四层、共享嵌入和词表投影，从完整字节级 BPE 词表逐 token 生成到 EOS。一个源词可以生成多词替换。整句推理以词级编辑概率引导 P4，P4 独立生成有序编辑程序。旧检查点按保存的配置加载。[结构说明](LexiFAR_Architecture.md#architecture-and-loss)
 
+启用 `--span-boundary-pointer` 后，P4 用原文对应词的最后一个子词为边界打分，句末边界使用原文 EOS。评分复用原文复制头的查询和键投影，可从已完成的 v9 检查点初始化。训练在强制句首标记之后按合法的编辑续接计算 P4 损失，缓存解码使用同一套边界与内容约束。[边界定位](LexiFAR_Architecture.md#source-conditioned-boundary-selection)
+
 每个 token 位置的 F1–F4 特征拼接后，用一层可学习的 `4d → d` 投影融合成 P4 的输入。训练和缓存解码都从原文计算词级引导，参考答案用于训练监督。详见[结构图与联合训练说明](LexiFAR_Architecture.md#architecture-and-loss)。
 
 默认主干已改为两层单向 tanh RNN，完整层序为 `RNN → RNN → Transformer → Transformer → Mamba → Mamba`，新建模型和新训练均默认使用该结构。设置 `--recurrent-block lstm` 可做原 LSTM 前端对照；设置 `--middle-block ffn` 可用中间两层逐 token 的前馈网络做自注意力对照。四组均在第 1、2、4、6 层读出，使用相同的词级反馈、联合损失、原文复制头和整词编辑解码。检查点保存实际层类型，缺少该字段的早期配置仍按 LSTM 加载；从旧 LSTM 检查点续训也沿用 LSTM。RNN 需从随机权重新训练。[当前训练模型](LexiFAR_Training.md#current-model)
@@ -27,7 +29,7 @@ P4 对原文位置计算注意力，通过学习得到的权重混合复制概�
 
 句级训练以原文作前缀，只对参考改写的 token 计算交叉熵。常规训练从随机权重开始，字节级 BPE 分词器只使用两个训练语料拟合。推理按顺序贪心生成。Mamba 使用 PyTorch 实现的参考递推。
 
-单句改写命令发现最终候选为空、未正常结束或数字发生变化时，会返回原文并记录原因。v8 整词编辑还检查文字数词、数量比较表达和技术标识符。触发时返回原句并写入 `fact_error`。批量逐句结果保留模型候选并标记 `fact_error`，汇总文件记录 `fact_error_counts`。详见[模型结构](LexiFAR_Architecture.md)和[训练文档](LexiFAR_Training.md)。
+整词编辑遇到未完成的程序或检测到数字、文字数词、数量比较表达、技术标识符及显式否定词变化时回退到原文。批量评估导出原始候选 `prediction`、保护后的 `guarded_prediction` 和 `fallback` 原因，与单句改写使用相同回退逻辑。汇总文件报告两种输出的指标及参考的插入、删除和替换次数。[模型结构](LexiFAR_Architecture.md) · [训练文档](LexiFAR_Training.md)
 
 ## 数据从哪里来
 
@@ -82,7 +84,9 @@ v3 构建生成 `.cache/academic-pairs-v3/experiment.json`，其中隐藏维度�
 
 ### 单句改写、测试与结果查看
 
-微调选出的检查点保存在 `runs/six_layer_joint_v9_v4_open_vocabulary_pretrained_finetune`，可用于词级替换、单句改写及 TETRA 测试集评估。460 条测试样本待手动评估。`evaluation/test-194/` 中的 `predictions.csv`、`predictions.jsonl` 和 `metrics.json` 记录原文、参考、预测及编辑诊断，`by_source_corpus` 报告 TETRA 的结果和原样返回基线。[单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#test-the-selected-checkpoint) · [独立词级评估](LexiFAR_Architecture.md#test-the-fused-rewrite)
+微调选出的检查点保存在 `runs/six_layer_joint_v9_v4_open_vocabulary_pretrained_finetune`。本地已有 460 条 TETRA 测试预测，原始预测的 ROUGE-L 为 0.8696，复制原文基线为 0.9048。按源位置对齐，命中 29 处、漏 937 处、额外修改 369 处，精确率为 7.3%，召回率为 3.0%。模型仅生成 393 处单个源词范围的替换，参考按整词对齐有 167 处插入、94 处删除和 548 处替换。4 条程序未及时结束，26 条原始预测触发当时的事实保护检查。
+
+边界指针微调写入 `runs/six_layer_joint_v9_v4_span_boundary_pointer`。验证命令对照已完成的 v9 检查点，报告源位置精确率与召回率、参考与预测的各类操作次数、回退原因和保护后输出。新训练和生成质量对照待手动运行。[微调与验证命令](LexiFAR_Training.md#fine-tune-with-source-conditioned-edit-boundaries) · [单句改写命令](LexiFAR_Architecture.md#generate-a-final-rewrite) · [全量测试命令](LexiFAR_Training.md#test-the-selected-checkpoint)
 
 ## 已有运行的逐条结果
 
@@ -166,6 +170,7 @@ v6 已保存同一检查点启用和停用引导的两份验证预测。v7 语�
 
 | 日期 | 改动 | 验证与状态 |
 | --- | --- | --- |
+| 2026-12-10 | 根据 v9 的漏改和单词替换集中现象，接入基于原文的 P4 边界打分和合法续接损失，统一单句及批量的显式否定保护与回退。 | 已复核本地 460 条旧测试预测和参考操作计数，静态核对训练、缓存解码、检查点配置、导出字段与 PowerShell 命令。回归测试、新微调和验证对照待手动运行。 |
 | 2026-12-04 | 训练启动器直接传递训练进程的退出码，文档更新为已保存的预训练微调检查点。 | 已核对 2,000 步微调记录、最佳验证步及初始化权重指纹。已静态检查启动器与 PowerShell 命令，测试集评估待手动执行。 |
 | 2026-12-04 | 修复开放词汇微调首次打印损失时报错的问题，支持从中断运行保存的验证权重启动新的微调。 | 已静态核对字段、微调第 1 步日志与第 0 步验证权重保存路径。回归测试、重新微调和评估待手动运行。 |
 | 2026-12-04 | 补充 WikiText-2 训练文本的下载与指纹校验步骤，训练入口在创建运行目录前检查预训练文件路径。 | 已核对本地缓存与上游 Git 对象一致，共 23,767 个非空行。预训练、微调和测试待手动执行。 |
