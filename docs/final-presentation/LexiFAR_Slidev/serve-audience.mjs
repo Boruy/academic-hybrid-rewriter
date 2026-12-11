@@ -50,5 +50,5 @@ server.on('error', error => {
 })
 server.listen(port, '127.0.0.1', () => {
   console.log('Open ' + origin + '/#/1 in Chrome or Edge.')
-  console.log('Model animation: ' + origin + '/#/4  |  Stop with Ctrl+C.')
+  console.log('Start the model walkthrough: ' + origin + '/#/2  |  Stop with Ctrl+C.')
 })

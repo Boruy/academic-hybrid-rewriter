@@ -1,63 +1,44 @@
 <script setup>
-import { computed } from 'vue'
-
-const props = defineProps({ step: { type: Number, default: 0 } })
-// IDs are v4 vocabulary entries. Coordinates are small, authored examples.
-const tokens = [
-  ['[BOS]', 1, [2, 0, -1]], ['We', 448, [1, 2, 0]],
-  ['␠get', 1570, [3, -2, 1]], ['␠access', 3065, [0, 4, -2]],
-  ['.', 17, [1, 0, 2]], ['[EOS]', 2, [-1, 1, 3]],
-]
-const positions = [[0,1,0], [1,0,1], [1,2,-1], [0,-1,1], [1,0,0], [0,0,1]]
-const segment = [-1, 0, 1]
-const row = computed(() => [1, 2, 3][Math.min(props.step, 2)])
-function sumAt(index) {
-  return tokens[index][2].map((v, j) => v + positions[index][j] + segment[j])
-}
+defineProps({ step:Number })
+const tokens=['BOS','We','␠get','␠access','.','EOS']
+const ids=[1,448,1570,3065,17,2]
+const sources=[[3,-2,1],[1,2,-1],[-1,0,1]]
+const labels=['Token  [1570]','Position  [2]','Source  [0]']
+const result=sources[0].map((_,j)=>sources.reduce((s,row)=>s+row[j],0))
 </script>
-
 <template>
-  <div class="lookup">
-    <div class="input-tape">
-      <div v-for="([piece, id], i) in tokens" :key="id" :class="{ selected: i === row }">
-        <small>t = {{ i }}</small><b>{{ piece }}</b><span>{{ id }}</span>
-      </div>
-    </div>
-    <div class="columns">
-      <section>
-        <h3>Three lookups at position {{ row }}</h3>
-        <div v-for="([name, values]) in [
-          ['token [' + tokens[row][1] + ']', tokens[row][2]],
-          ['position [' + row + ']', positions[row]],
-          ['source [0]', segment],
-          ['sum', sumAt(row)]
-        ]" :key="name" class="vector">
-          <b>{{ name }}</b><span v-for="(v,j) in values" :key="j">{{ v }}</span><em>…</em>
-        </div>
-      </section>
-      <section>
-        <h3>Hidden tensor H⁽⁰⁾ <small>[1, 6, 192]</small></h3>
-        <div v-for="([piece],i) in tokens" :key="piece" :class="['matrix-row',{selected:i===row}]">
-          <b>{{ piece }}</b><span v-for="(v,j) in sumAt(i)" :key="j">{{ v }}</span><em>…</em>
-        </div>
-      </section>
-    </div>
-  </div>
+<svg class="stage" viewBox="0 0 980 250" role="img" aria-label="Six input IDs, three aligned embedding rows and the destination tensor">
+  <g v-for="(piece,i) in tokens" :key="piece" :transform="'translate('+(26+i*155)+' 8)'">
+    <rect width="144" height="46" rx="7" :class="i===2?'focus':'tile'"/>
+    <text x="10" y="29" :class="{amber:i===2}">{{ piece }}</text><text x="132" y="29" text-anchor="end" class="micro">{{ ids[i] }}</text>
+  </g>
+  <path class="line draw" :class="{on:step>=1}" pathLength="1" d="M402 55 V69 H178 Q161 69 161 85"/>
+  <text x="28" y="86" class="micro">LOOKUP TABLES</text>
+  <g v-for="(row,r) in sources" :key="r">
+    <text x="28" :y="121+r*47">{{ labels[r] }}</text>
+    <g v-for="(v,c) in row" :key="c" class="move" :style="{transform:'translate('+(210+c*62)+'px,'+(96+r*47)+'px)',opacity:step>=1?1:.12}">
+      <rect width="54" height="34" rx="5" class="tile"/><text x="27" y="24" text-anchor="middle" class="num">{{ v }}</text>
+    </g>
+  </g>
+  <g v-if="step===2" aria-hidden="true">
+    <g v-for="(row,r) in sources" :key="r">
+      <circle v-for="(_,c) in row" :key="c" r="4" fill="#ffc183" class="summand"
+        :style="{'--from-x':(237+c*62)+'px','--from-y':(112+r*47)+'px','--to-x':(486+c*36)+'px','--delay':(c*170+r*80)+'ms'}"/>
+    </g>
+  </g>
+  <g class="move" :style="{opacity:step>=2?1:.18}">
+    <text x="424" y="160" class="large amber">Σ</text><text x="475" y="126" class="micro">SUM BY CHANNEL</text>
+    <text x="475" y="161" class="num amber">[{{ result.join(', ') }}, …]</text>
+    <text x="475" y="194" class="micro">Channel 1: 3 + 1 − 1</text>
+  </g>
+  <g v-for="(v,c) in result" :key="c" class="move" :style="{transform:'translate('+(step>=3?787+c*42:477+c*36)+'px,'+(step>=3?144:155)+'px)',opacity:step>=3?1:0}">
+    <rect width="38" height="21" rx="3" fill="#f2b175"/><text x="19" y="16" text-anchor="middle" style="fill:#203435;font:bold 14px Consolas">{{v}}</text>
+  </g>
+  <text x="703" y="82" class="micro">H⁽⁰⁾ · [1, 6, 192]</text>
+  <g v-for="(name,i) in tokens" :key="name" :transform="'translate(703 '+(94+i*25)+')'">
+    <text x="0" y="15" class="micro">{{ name }}</text>
+    <rect v-for="j in 4" :key="j" :x="84+(j-1)*42" width="38" height="21" rx="3" :fill="i===2?'none':'#375654'" :stroke="i===2?'#cb9d69':'none'"/>
+    <text v-if="i===2" x="231" y="16" class="micro">…</text>
+  </g>
+</svg>
 </template>
-
-<style scoped>
-.lookup{color:#203e38;margin:16px 0;font:16px/1.25 "Segoe UI",sans-serif}
-.input-tape{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}
-.input-tape>div{display:grid;gap:3px;background:#e6eee8;padding:8px 12px;border-top:3px solid #a9beb2}
-.input-tape small,.columns h3 small{font:12px/1.25 monospace}
-.input-tape b,.input-tape span,.vector,.matrix-row{font-family:Consolas,monospace}
-.input-tape .selected,.matrix-row.selected{background:#ffe2bc;color:#6d3912;border-color:#c47532}
-.columns{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:16px}
-.columns section{padding:12px 16px;border:1px solid #c5d5c9}
-.columns h3{display:flex;justify-content:space-between;align-items:center;font:600 17px "Segoe UI",sans-serif;margin:0 0 10px}
-.columns h3 small{color:#35665b}
-.vector,.matrix-row{display:grid;grid-template-columns:1fr repeat(3,40px) 24px;align-items:center;text-align:center}
-.vector{padding:7px 3px}.vector:last-child{border-top:1px solid #86a599;color:#1a6556;font-weight:bold}
-.matrix-row{padding:2px 4px}.matrix-row:nth-child(even):not(.selected){background:#edf2eb}
-.vector b,.matrix-row b{text-align:left;font-size:14px}.vector em,.matrix-row em{color:#778d81}
-</style>
