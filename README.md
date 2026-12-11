@@ -6,7 +6,7 @@
 
 **LexiFAR** (Lexically Guided Feature Fusion for Academic Rewriting) revises English research sentences. A shared KEEP/EDIT detector passes edit probabilities between stages, and a focus-conditioned decoder generates open-vocabulary replacements. Features from all four stages fuse into the final sentence rewriter. See the [LexiFAR architecture](docs/LexiFAR_Architecture.md).
 
-The default backbone has **2 unidirectional tanh RNN + 2 Transformer + 2 Mamba** sequence blocks and trains from scratch with a training-only tokenizer. LSTM remains available for earlier checkpoints and an explicit recurrent comparison, alongside a middle self-attention ablation. [Current model](docs/LexiFAR_Training.md#current-model)
+The default backbone has **2 unidirectional tanh RNN + 2 Transformer + 2 Mamba** sequence blocks. LSTM remains available for earlier checkpoints and recurrent ablations.
 
 This repository contains the datasets and their provenance, the six-layer model, training and full-split evaluation code, and the supporting configuration and checks. Checkpoints, prediction files and generated reports stay local in ignored directories. Historical baseline implementations, presentations and report pipelines have been removed.
 
@@ -39,21 +39,15 @@ Use Python 3.10 or later. Run the blocks yourself in PowerShell. Each block sets
 
 For an existing offline environment, run the offline setup block. To add SacreBLEU to the recorded metrics, use the optional evaluation installation block. [Offline and optional evaluation commands](docs/Environment_Setup.md)
 
-## Train the current checkpoint
+## Train and test the latest model
 
-The current v9 recipe trains a shared KEEP/EDIT detector and a focus-conditioned subword decoder on the v4 public revision corpus. AESW and CASIMIR supply training. TETRA supplies validation and test, with separate papers in each split. The recipe doubles the P4 loss weight on inserted and replacement text and selects the weights with the lowest P4 validation loss. General English pretraining is available with local text. [Prepare v4](docs/Dataset_Card.md#public-revision-corpus-v4) · [Current training command](docs/LexiFAR_Training.md#train-with-open-vocabulary-word-guidance)
+Fine-tune the source-conditioned boundary model on the v4 corpus and evaluate the selected checkpoint on the full TETRA test split. [Training command](docs/LexiFAR_Training.md#train-the-latest-model) · [Test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
 
-The source-conditioned boundary option adapts a completed v9 checkpoint to score its edit ranges against the source words and train over legal continuations. [Fine-tune and compare on validation](docs/LexiFAR_Training.md#fine-tune-with-source-conditioned-edit-boundaries)
-
-## Rewrite and evaluate with the selected checkpoint
-
-Use the completed checkpoint under `runs/six_layer_joint_v9_v4_open_vocabulary_pretrained_finetune`. Training selects it on the TETRA validation split. The test command reports results on the disjoint TETRA test split. [Single-sentence command](docs/LexiFAR_Architecture.md#generate-a-final-rewrite) · [Full test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
-
-The evaluator writes these files under `evaluation/validation-194/` or `evaluation/test-194/`.
+The evaluator writes these files under `runs/six_layer_joint_v9_v4_span_boundary_pointer/evaluation/test-194/`.
 
 - `predictions.csv` aligns the source, human reference, raw prediction and guarded span rewrite. It uses UTF-8 with a BOM for Excel.
 - `predictions.jsonl` includes applied edits, token lengths, truncation and fact diagnostics.
-- `metrics.json` records raw and guarded sentence metrics, edit diagnostics and a copy-input baseline. [Complete word evaluation command](docs/LexiFAR_Architecture.md#test-the-fused-rewrite)
+- `metrics.json` records raw and guarded sentence metrics, edit diagnostics and a copy-input baseline.
 
 Open the [offline results viewer](docs/results/index.html) in a local browser and select the completed run directory. It reads the training and validation logs plus each pair of `evaluation/<group>/metrics.json` and `predictions.jsonl` files. Switch between evaluation groups, search by ID or sentence, and compare the source, human reference and raw prediction with word-level highlighting. The training view plots the 20-step moving average and the fused validation cross-entropy. The viewer skips evaluation files that predate the current completion record or weights.
 

@@ -32,7 +32,7 @@ The replacement decoder adds a learned focus vector to the aligned source subwor
 
 Each optimizer update uses a sentence batch and a sampled batch of single-source-word replacement examples derived from v4 sentence pairs. The detector learns KEEP for unchanged source positions and EDIT for replaced or deleted positions. One-source-word changes aligned to nonempty replacement text supply the replacement objective. The replacement cross-entropy uses teacher forcing over the payload and EOS. Insertions and multi-source-word operations are supervised through the sentence edit program.
 
-The default objective sums 0.5 times P3 reference-sentence CE, 0.5 times P4 edit-program CE, 0.25 times edit-detector BCE averaged over P1–P3, and 0.25 times replacement CE. P4 gives replacement and insertion payload tokens twice the weight of control and boundary tokens during training. Checkpoint selection uses unweighted P4 cross-entropy on the TETRA validation split. [Training commands](LexiFAR_Training.md#train-with-open-vocabulary-word-guidance)
+The default objective sums 0.5 times P3 reference-sentence CE, 0.5 times P4 edit-program CE, 0.25 times edit-detector BCE averaged over P1–P3, and 0.25 times replacement CE. P4 gives replacement and insertion payload tokens twice the weight of control and boundary tokens during training. Checkpoint selection uses unweighted P4 cross-entropy over legal continuations after BOS on the TETRA validation split. [Training command](LexiFAR_Training.md#train-the-latest-model)
 
 ## Whole-word final edits
 
@@ -42,52 +42,17 @@ The supervised program aligns the source and reference at these unit boundaries.
 
 ### Source-conditioned boundary selection
 
-Training with `--span-boundary-pointer` anchors each boundary before a source unit to that unit's final subword. The final boundary uses the source EOS representation. P4 reuses the copy head's query and key projections to add a source-dependent score to each boundary logit. Training and cached decoding use the same scores, and each position can only attend to anchors already in its prefix. Existing fused span checkpoints can initialize this mode with their saved weights. [Fine-tuning command](LexiFAR_Training.md#fine-tune-with-source-conditioned-edit-boundaries)
+The boundary pointer anchors each boundary before a source unit to that unit's final subword. The final boundary uses the source EOS representation. P4 reuses the copy head's query and key projections to add a source-dependent score to each boundary logit. Training and cached decoding use the same scores, and each position can only attend to anchors already in its prefix.
 
 The constrained P4 loss normalizes over the continuation tokens allowed by the current program state. It starts after the forced BOS and retains the training weight on payload tokens. A start boundary must be followed by a valid stop boundary. An insertion must generate text before it can end its record. The decoding budget reserves room for those required tokens, and tokenizer special IDs are excluded from payloads. An unfinished program still triggers source fallback.
 
-## Generate a final rewrite
+## Inference and evaluation
 
-Run this from an installed checkout after training the current checkpoint. Adjust the first `Set-Location` if your checkout is elsewhere. [Environment setup](Environment_Setup.md) · [Current training command](LexiFAR_Training.md#train-with-open-vocabulary-word-guidance)
+V9 checkpoints record their open-vocabulary mode, stage layout and boundary-pointer setting in `six_layer_config.json`. Single-sentence inference returns the source and the fallback reason when an edit program fails or changes a protected expression, including explicit negation markers.
 
-```powershell
-& {
-    Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
-    $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v9_v4_open_vocabulary_pretrained_finetune'
-    $sentence = 'The proposed method gets better results than the baseline.'
-    if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
-        throw 'Complete the current v9 training workflow before rewriting.'
-    }
-    & $python -m academic_rewriter.rewrite --checkpoint $checkpoint --text $sentence --max-new-tokens 194 --span-copy-scale 1.0
-    if ($LASTEXITCODE -ne 0) { throw 'Single-sentence rewriting failed. See the output above.' }
-}
-```
+CSV and JSONL align the raw prediction and guarded output with the source and reference. JSONL includes token and edit diagnostics. `metrics.json` reports raw and guarded sentence metrics, reference edit counts and the copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
 
-V9 checkpoints record their open-vocabulary mode, stage layout and optional boundary pointer in `six_layer_config.json`. The single-sentence command returns the source and reports the fallback reason when an edit program fails or changes a protected expression, including explicit negation markers. To run the word detector and replacement decoder directly, add `--depth shallow` and omit `--max-new-tokens` and `--span-copy-scale`.
-
-## Test the fused rewrite
-
-Training selects the checkpoint on the TETRA validation split. The test command evaluates the selected checkpoint on the disjoint TETRA test split. CSV and JSONL align each raw prediction and guarded output with the source and reference. JSONL includes token and edit diagnostics. `metrics.json` reports the result for raw and guarded output, reference edit counts and the copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
-
-To audit internal word decisions, first place distinct, independently reviewed real cases at `.cache/reviewed_word_pairs.jsonl`. Each row needs `source` and `target`. A positive case replaces a single source word with nonempty text, which can contain multiple words. For retain cases, include `focus` and, for repeated words, `focus_start`. The result provides focused replacement accuracy, unnecessary edit rate and exact sentence accuracy.
-
-```powershell
-& {
-    Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
-    $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v9_v4_open_vocabulary'
-    $wordTest = '.cache/reviewed_word_pairs.jsonl'
-    if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf -ErrorAction Stop)) {
-        throw 'Complete the current v9 training workflow before evaluating.'
-    }
-    if (-not (Test-Path -LiteralPath $wordTest -PathType Leaf -ErrorAction Stop)) {
-        throw "Place the independently reviewed word pairs at $wordTest."
-    }
-    & $python -m academic_rewriter.test --checkpoint $checkpoint --data '.cache/academic-pairs-v4' --split test --batch-size 8 --max-new-tokens 194 --limit 0 --span-copy-scale 1.0 --word-test $wordTest --output "$checkpoint/evaluation/test-194-word-test"
-    if ($LASTEXITCODE -ne 0) { throw 'Word evaluation failed. See the output above.' }
-}
-```
+Independent word audits use separately reviewed real examples to measure focused replacement accuracy, unnecessary edit rate and exact sentence accuracy.
 
 ## Evaluation and loss informed by Doolittle
 
