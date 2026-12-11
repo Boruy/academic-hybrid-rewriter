@@ -43,10 +43,10 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 Fine-tune the source-conditioned boundary model on the v4 corpus and evaluate the selected checkpoint on the full TETRA test split. [Training command](docs/LexiFAR_Training.md#train-the-latest-model) · [Test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
 
-The evaluator writes these files under `runs/six_layer_joint_v9_v4_span_boundary_pointer/evaluation/test-194/`.
+The evaluator writes these files under `runs/six_layer_joint_v9_v4_span_boundary_pointer/evaluation/test-194-local-copy/`.
 
 - `predictions.csv` aligns the source, human reference, raw prediction and guarded span rewrite. It uses UTF-8 with a BOM for Excel.
-- `predictions.jsonl` includes applied edits, token lengths, truncation and fact diagnostics.
+- `predictions.jsonl` includes applied edits, token lengths, truncation, `fact_error` and `quality_error`.
 - `metrics.json` records raw and guarded sentence metrics, edit diagnostics and a copy-input baseline.
 
 Open the [offline results viewer](docs/results/index.html) in a local browser and select the completed run directory. It reads the training and validation logs plus each pair of `evaluation/<group>/metrics.json` and `predictions.jsonl` files. Switch between evaluation groups, search by ID or sentence, and compare the source, human reference and raw prediction with word-level highlighting. The training view plots the 20-step moving average and the fused validation cross-entropy. The viewer skips evaluation files that predate the current completion record or weights.

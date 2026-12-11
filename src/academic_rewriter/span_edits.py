@@ -37,6 +37,15 @@ def span_boundary_anchors(sources, encoding, config):
     return anchors
 
 
+def span_payload_copy_mask(anchors, ranges, width):
+    """Find the source subwords inside each active half-open edit range."""
+    start, stop = ranges.unbind(1)
+    left, right = anchors.gather(1, (ranges - 1).clamp_min(0)).unbind(1)
+    left = left.masked_fill(start == 0, 0)
+    positions = torch.arange(width, device=anchors.device)
+    return ((start < stop)[:, None] & (positions > left[:, None]) & (positions <= right[:, None]))[:, None, :]
+
+
 def encode_edit_program(source, reference, tokenizer, config, max_length):
     """Return BOS, ordered (start, stop, replacement) records, and EOS."""
     original, revised = word_units(source), word_units(reference)
@@ -184,10 +193,14 @@ class EditProgramDecoder:
         self.counts = torch.as_tensor(counts, dtype=torch.long, device=device)
         self.payload_ids = payload_vocabulary(config, special_ids, device)
         self.start = torch.zeros_like(self.counts)
+        self.stop = torch.zeros_like(self.counts)
         self.next_start = torch.zeros_like(self.counts)
         self.await_stop = torch.zeros_like(self.counts, dtype=torch.bool)
         self.in_payload = torch.zeros_like(self.await_stop)
         self.needs_payload = torch.zeros_like(self.await_stop)
+
+    def payload_ranges(self):
+        return torch.stack((self.start, self.stop), dim=1).masked_fill(~self.in_payload[:, None], 0)
 
     def choose(self, logits, *, first, remaining):
         if first:
@@ -203,6 +216,7 @@ class EditProgramDecoder:
         starts_range = is_boundary & ~self.await_stop
         self.needs_payload = finishes_range & (boundary == self.start)
         self.next_start = torch.where(finishes_range, torch.maximum(boundary, self.start + 1), self.next_start)
+        self.stop = torch.where(finishes_range, boundary, self.stop)
         self.start = torch.where(starts_range, boundary, self.start)
         self.await_stop = torch.where(is_boundary, starts_range, self.await_stop)
         self.in_payload = torch.where(is_boundary, finishes_range, self.in_payload)

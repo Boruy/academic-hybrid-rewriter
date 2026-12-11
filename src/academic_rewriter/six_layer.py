@@ -16,7 +16,7 @@ from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 from transformers.modeling_outputs import CausalLMOutput
 
 from .models import ReferenceMamba
-from .span_edits import EditProgramDecoder, constrained_edit_loss, payload_vocabulary
+from .span_edits import EditProgramDecoder, constrained_edit_loss, payload_vocabulary, span_payload_copy_mask
 
 NEURAL_DEPTHS = {'medium': 4, 'deep': 6}
 CHECKPOINT_DEPTHS = ('joint', *NEURAL_DEPTHS)
@@ -264,7 +264,7 @@ class SourceCopyHead(nn.Module):
         return allowed
 
     def forward(self, features, logits, keys, tokens, allowed, source_bias=None, *, copy_scale=1.,
-                boundary_anchors=None, query_positions=None):
+                boundary_anchors=None, query_positions=None, payload_copy_mask=None):
         has_source = allowed.any(dim=-1, keepdim=True)
         scores = (self.query(features) @ keys.transpose(-1, -2)) * self.scale
         if boundary_anchors is not None:
@@ -287,6 +287,11 @@ class SourceCopyHead(nn.Module):
             # Return the removed pointer mass to vocabulary generation.
             vocabulary_weight = vocabulary_weight + (1. - copy_scale) * copy_weight
             copy_weight = copy_weight * copy_scale
+        if payload_copy_mask is not None:
+            # Preserve the original mass on the span and give the rest back to generation.
+            outside_mass = attention.masked_fill(payload_copy_mask, 0.).sum(-1, keepdim=True)
+            vocabulary_weight = vocabulary_weight + copy_weight * outside_mass
+            attention = attention.masked_fill(~payload_copy_mask, 0.)
         vocabulary = logits.softmax(dim=-1, dtype=torch.float32) * vocabulary_weight.masked_fill(~has_source, 1.)
         # Repeated source tokens share one vocabulary entry and add their mass.
         token_ids = tokens[:, None, :].expand_as(attention)
@@ -652,7 +657,7 @@ class SixLayerRewriter(nn.Module):
                                      boundary_anchors=boundary_anchors, edit_special_ids=edit_special_ids)[depth]
 
     def step(self, tokens, positions, segments, valid, states, *, depth=None, word_guidance=None, copy_scale=1.,
-             focus=None, boundary_anchors=None):
+             focus=None, boundary_anchors=None, payload_ranges=None):
         depth = self._resolve_depth(depth)
         hidden = self.token_embedding(tokens) + self.position_embedding(positions) + self.segment_embedding(segments)
         if focus is not None:
@@ -681,9 +686,11 @@ class SixLayerRewriter(nn.Module):
                 memory = tuple(torch.cat((past, current), dim=1)
                                for past, current in zip(states[layer_count], memory, strict=True))
             keys, source_tokens, allowed, source_bias = memory
+            copy_mask = (span_payload_copy_mask(boundary_anchors, payload_ranges, keys.size(1))
+                         if payload_ranges is not None else None)
             logits = self.copy_head(features[:, None], logits[:, None], keys, source_tokens, allowed[:, None],
                                     source_bias if self.config.contextual_edits else None, copy_scale=copy_scale,
-                                    boundary_anchors=boundary_anchors)[:, 0]
+                                    boundary_anchors=boundary_anchors, payload_copy_mask=copy_mask)[:, 0]
             updated.append(memory)
         return logits, updated
 
@@ -697,12 +704,14 @@ class SixLayerRewriter(nn.Module):
     def generate(self, input_ids, attention_mask, max_new_tokens=128, num_beams=1,
                  do_sample=False, early_stopping=False, *, depth=None, word_guidance=None,
                  edit_unit_counts=None, span_copy_scale=1., source_focus=None, boundary_anchors=None,
-                 edit_special_ids=(), **kwargs):
+                 edit_special_ids=(), span_local_copy=False, **kwargs):
         replacement = source_focus is not None
         if replacement:
             self._validate_replacement_focus(input_ids, attention_mask, source_focus)
         depth = self._resolve_depth('medium' if replacement else depth)
         self.validate_span_copy_scale(span_copy_scale)
+        if span_local_copy and (replacement or not self.config.span_boundary_pointer):
+            raise ValueError('span-local-copy requires a final rewrite with the span boundary pointer')
         if self.final_fusion is not None and depth != 'deep' and not replacement:
             raise ValueError('This checkpoint generates only the fused final rewrite')
         self._validate_guidance(input_ids, word_guidance)
@@ -756,5 +765,6 @@ class SixLayerRewriter(nn.Module):
                 break
             logits, states = self.step(token, lengths + index + int(replacement), torch.ones_like(lengths),
                                         ~finished, states, depth=depth, copy_scale=span_copy_scale,
-                                        boundary_anchors=boundary_anchors)
+                                        boundary_anchors=boundary_anchors,
+                                        payload_ranges=decoder.payload_ranges() if span_local_copy else None)
         return torch.stack(output, 1)

@@ -18,10 +18,43 @@ _NUMBER_WORDS = frozenset(
 _WORDS = re.compile(r'\w+')
 _IDENTIFIERS = re.compile(r'\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*\b')
 _NEGATION = re.compile(r"\b(?:not|cannot|never|no|neither|nor|without)\b|n['’]t\b")
+_NEGATED_TERM = re.compile(r'\bnon(?!etheless\b)(?:[\s‐‑-]+)?([a-z]{3,})\b')
+_SURNAME = r"[A-Z][^\W\d_]*(?:[-'’][^\W\d_]+)*"
+_AUTHOR_YEAR = re.compile(
+    rf'\b({_SURNAME}(?:\s+et\s+al\.?|\s+(?:and|&)\s+{_SURNAME})?)'
+    r'(?:,\s*|\s+\(\s*)([12]\d{3}[a-z]?)\b'
+)
+_REPEATED_WORD = re.compile(
+    r"(?<![‐‑'’-])\b([a-z]{3,})\b(?![‐‑'’-])(?=[,\s]+(?:(?:and|or|of)\s+)?\1\b(?![‐‑'’-]))"
+)
+_GRAMMATICAL_REPEATS = frozenset(('can', 'had', 'have', 'that', 'very', 'will'))
+_CLOSING_DELIMITERS = {')': '(', ']': '[', '}': '{'}
 _NUMERIC_RELATIONS = re.compile(
     r'\b(?:up\s*to|at\s+(?:least|most)|(?:(?:times|fold)\s+)?'
     r'(?:faster|slower|higher|lower|greater|smaller|more|less|better|worse)\s+than)\b'
 )
+
+
+def _citations(text):
+    return Counter(
+        (' '.join(author.casefold().rstrip('.').split()).replace(' & ', ' and '), year)
+        for author, year in _AUTHOR_YEAR.findall(text)
+    )
+
+
+def _unmatched_delimiters(text):
+    unmatched = Counter()
+    opened = []
+    for char in text:
+        if char in '([{':
+            opened.append(char)
+        elif char in _CLOSING_DELIMITERS:
+            if opened and opened[-1] == _CLOSING_DELIMITERS[char]:
+                opened.pop()
+            else:
+                unmatched[char] += 1
+    unmatched.update(opened)
+    return unmatched
 
 
 def span_fact_error(source, candidate):
@@ -45,6 +78,8 @@ def span_fact_error(source, candidate):
         if source_relations != candidate_relations:
             return 'changed_numeric_comparison'
 
+    if _citations(source) != _citations(candidate):
+        return 'changed_citation'
     source_terms, candidate_terms = _IDENTIFIERS.findall(source), _IDENTIFIERS.findall(candidate)
     protected = {term.casefold() for term in source_terms + candidate_terms
                  if sum(char.isupper() for char in term) >= 2 or any(char.isdigit() for char in term)}
@@ -58,6 +93,32 @@ def span_fact_error(source, candidate):
     )
     if source_negation != candidate_negation:
         return 'changed_negation'
+    if Counter(_NEGATED_TERM.findall(source.casefold())) != Counter(_NEGATED_TERM.findall(candidate.casefold())):
+        return 'changed_negated_term'
+    return None
+
+
+def span_quality_error(source, candidate, edits):
+    """Identify new surface corruption in a rendered rewrite."""
+    if source == candidate:
+        return None
+    if candidate.count('\ufffd') > source.count('\ufffd'):
+        return 'introduced_replacement_character'
+    if _unmatched_delimiters(candidate) - _unmatched_delimiters(source):
+        return 'unbalanced_delimiters'
+    original, revised = (
+        Counter(word for word in _REPEATED_WORD.findall(text.casefold()) if word not in _GRAMMATICAL_REPEATS)
+        for text in (source, candidate)
+    )
+    if revised - original:
+        return 'new_word_repetition'
+    for edit in edits:
+        name = edit.source.strip()
+        pieces = edit.target.split()
+        preceding = source[:edit.start].rstrip()
+        if (preceding and preceding[-1] not in '.!?' and name.isalpha() and name.istitle()
+                and len(pieces) > 1 and ''.join(pieces).casefold() == name.casefold()):
+            return 'split_capitalized_word'
     return None
 
 
@@ -86,7 +147,8 @@ def load_checkpoint(checkpoint, device):
     return model, tokenizer, meta
 
 
-def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, depth=None, span_copy_scale=1.):
+def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, depth=None, span_copy_scale=1.,
+                         span_local_copy=False):
     from .span_edits import apply_edit_program, word_units
 
     edit_mode = model.config.span_edits
@@ -96,7 +158,7 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
                          edit_special_ids=tokenizer.all_special_ids, boundary_anchors=inputs.get('boundary_anchors'))
     sequences = model.generate(input_ids=inputs['input_ids'], attention_mask=inputs['attention_mask'],
                                max_new_tokens=max_new_tokens, depth=depth, word_guidance=inputs.get('word_guidance'),
-                               span_copy_scale=span_copy_scale, **span_args)
+                               span_copy_scale=span_copy_scale, span_local_copy=span_local_copy, **span_args)
     if not edit_mode:
         predictions = tokenizer.batch_decode(sequences, skip_special_tokens=True)
         return [(dict(prediction=text), tokens) for text, tokens in zip(predictions, sequences.tolist(), strict=True)]
@@ -107,13 +169,14 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
             prediction, edits = apply_edit_program(source, tokens[1:], tokenizer, model.config)
         except ValueError as error:
             result = dict(prediction=source, edits=[], edit_error=str(error), fact_error=None,
-                          edit_status='invalid_program')
+                          quality_error=None, edit_status='invalid_program')
         else:
             status = 'edited'
             if prediction == source:
                 status = 'retain' if tokens[2] == model.config.eos_token_id else 'noop_edit'
             result = dict(prediction=prediction, edits=[asdict(edit) for edit in edits],
-                          edit_error=None, fact_error=span_fact_error(source, prediction), edit_status=status)
+                          edit_error=None, fact_error=span_fact_error(source, prediction),
+                          quality_error=span_quality_error(source, prediction, edits), edit_status=status)
         if not result['prediction']:
             fallback = 'empty_candidate'
         elif model.config.eos_token_id not in tokens[1:]:
@@ -121,13 +184,14 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
         elif result['edit_error']:
             fallback = 'invalid_edit_program'
         else:
-            fallback = result['fact_error']
+            fallback = result['fact_error'] or result['quality_error']
         result.update(guarded_prediction=source if fallback else result['prediction'], fallback=fallback)
         results.append((result, tokens))
     return results
 
 
-def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *, span_copy_scale=1.):
+def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *, span_copy_scale=1.,
+                   span_local_copy=False):
     import torch
 
     from .joint_words import checkpoint_word_task
@@ -139,6 +203,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
     config = model.config
     model.validate_span_copy_scale(span_copy_scale)
     depth = model.sentence_depths[-1] if depth is None else depth
+    if span_local_copy and (depth != 'deep' or not config.span_boundary_pointer):
+        raise ValueError('span-local-copy requires a final rewrite with the span boundary pointer')
     if config.fuse_stage_outputs and depth != 'deep' and not (config.open_vocabulary_words and depth == 'shallow'):
         raise ValueError('This checkpoint generates only the fused final rewrite at sentence level. Omit --depth.')
     word_task = checkpoint_word_task(model, tokenizer, device, meta['max_length'])
@@ -147,7 +213,7 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
             raise ValueError('Shallow mode requires a joint checkpoint or a standalone word model')
         prediction, edits = word_task.rewrite(text)
         if config.open_vocabulary_words:
-            fallback = span_fact_error(text, prediction)
+            fallback = span_fact_error(text, prediction) or span_quality_error(text, prediction, edits)
             return dict(source=text, prediction=text if fallback else prediction, depth='shallow',
                         checkpoint=str(checkpoint), active_sequence_layers=NEURAL_DEPTHS['medium'],
                         word_edits=[] if fallback else [asdict(edit) for edit in edits], fallback=fallback)
@@ -173,7 +239,7 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
         if config.span_boundary_pointer:
             model_inputs['boundary_anchors'] = span_boundary_anchors([text], inputs, config).to(device)
         (generated, tokens), = generate_predictions(model, tokenizer, [text], model_inputs, budget, depth=depth,
-                                                    span_copy_scale=span_copy_scale)
+                                                    span_copy_scale=span_copy_scale, span_local_copy=span_local_copy)
     candidate = generated['prediction'] if config.span_edits else generated['prediction'].strip()
     if config.span_edits:
         fallback = generated['fallback']
@@ -193,8 +259,9 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
         result['candidate'] = candidate
     if config.span_edits:
         result.update(edits=[] if fallback else generated['edits'], edit_error=generated['edit_error'],
-                      fact_error=generated['fact_error'], edit_status=generated['edit_status'],
-                      span_copy_scale=span_copy_scale)
+                      fact_error=generated['fact_error'], quality_error=generated['quality_error'],
+                      edit_status=generated['edit_status'], span_copy_scale=span_copy_scale,
+                      span_local_copy=span_local_copy)
     return result
 
 
@@ -209,6 +276,8 @@ def main(argv=None):
     parser.add_argument('--device', help='Neural device, for example cpu or cuda')
     parser.add_argument('--max-new-tokens', type=int, help='Optional neural decoding limit')
     parser.add_argument('--span-copy-scale', type=float, default=1., help='Scale the learned span payload copy gate from 0 to 1')
+    parser.add_argument('--span-local-copy', action='store_true',
+                        help='Let P4 copy payload tokens only from the selected source range')
     args = parser.parse_args(argv)
     if not args.text.strip():
         parser.error('--text must contain a sentence')
@@ -218,6 +287,8 @@ def main(argv=None):
         parser.error('--max-new-tokens applies to sentence generation only')
     if args.lexical_model and args.span_copy_scale != 1.:
         parser.error('--span-copy-scale requires a span-edit checkpoint')
+    if args.lexical_model and args.span_local_copy:
+        parser.error('--span-local-copy requires a span boundary pointer checkpoint')
 
     try:
         if args.lexical_model:
@@ -226,7 +297,8 @@ def main(argv=None):
                           word_edits=[asdict(edit) for edit in edits])
         else:
             result = rewrite_neural(args.text, args.depth, args.checkpoint,
-                                    args.device, args.max_new_tokens, span_copy_scale=args.span_copy_scale)
+                                    args.device, args.max_new_tokens, span_copy_scale=args.span_copy_scale,
+                                    span_local_copy=args.span_local_copy)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, ensure_ascii=True))

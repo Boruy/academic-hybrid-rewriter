@@ -9,11 +9,14 @@ import unittest
 import torch
 
 from academic_rewriter.joint_words import word_replacements
-from academic_rewriter.rewrite import generate_predictions, load_checkpoint, rewrite_neural, span_fact_error
+from academic_rewriter.lexical import LexicalEdit
+from academic_rewriter.rewrite import (generate_predictions, load_checkpoint, rewrite_neural, span_fact_error,
+                                       span_quality_error)
 from academic_rewriter.run import build_subword_tokenizer, parser, read_rows, run
 from academic_rewriter.six_layer import SixLayerConfig, SixLayerRewriter, SourceCopyHead
 from academic_rewriter.span_edits import (EditProgramDecoder, apply_edit_program, constrained_edit_loss,
-                                          encode_edit_program, span_boundary_anchors, span_payload_weights)
+                                          encode_edit_program, span_boundary_anchors, span_payload_copy_mask,
+                                          span_payload_weights)
 from academic_rewriter.test import parser as evaluation_parser, run as evaluate_checkpoint, sentence_metrics
 
 
@@ -54,6 +57,32 @@ class SpanEditTests(unittest.TestCase):
                 actual = copy(features, logits, features, tokens, allowed, copy_scale=scale).exp()
                 torch.testing.assert_close(actual, expected)
 
+    def test_local_payload_copy_preserves_only_the_in_range_mass(self):
+        config = SixLayerConfig(vocab_size=8, d_model=16)
+        copy = SourceCopyHead(config)
+        features = torch.zeros(3, 1, config.d_model)
+        keys = torch.zeros(3, 5, config.d_model)
+        logits = torch.zeros(3, 1, config.vocab_size)
+        tokens = torch.tensor([[1, 4, 5, 6, 2]]).expand(3, -1)
+        anchors = torch.tensor([[1, 3, 4]]).expand(3, -1)
+        allowed = copy.copyable(tokens, torch.ones_like(tokens), None)[:, None, :]
+        ranges = torch.tensor([[0, 1], [1, 2], [1, 1]])
+        mask = span_payload_copy_mask(anchors, ranges, tokens.size(1))
+        self.assertEqual(mask[:, 0].tolist(), [[False, True, False, False, False],
+                                               [False, False, True, True, False],
+                                               [False, False, False, False, False]])
+        with torch.no_grad():
+            copy.gate.bias.zero_()
+            for scale in (1., .5, 0.):
+                pointer_mass = .5 * scale / 3
+                expected = torch.tensor([1 - pointer_mass, 1 - 2 * pointer_mass, 1.])
+                expected = expected[:, None, None].expand_as(logits).clone() / config.vocab_size
+                expected[0, 0, 4] += pointer_mass
+                expected[1, 0, 5:7] += pointer_mass
+                actual = copy(features, logits, keys, tokens, allowed, copy_scale=scale,
+                              payload_copy_mask=mask).exp()
+                torch.testing.assert_close(actual, expected)
+
     def test_reports_a_copied_edit_separately_from_retain(self):
         source = 'Keep this phrase.'
         with tempfile.TemporaryDirectory() as directory:
@@ -64,17 +93,22 @@ class SpanEditTests(unittest.TestCase):
             copied_edit = [bos, bos, base, base + 1, *payload, eos]
             target = 'Keep no phrase.'
             guarded_edit = [bos, *encode_edit_program(source, target, tokenizer, config, 24)]
-            programs = [[bos, bos, eos], copied_edit, guarded_edit]
+            repetition = 'Keep this phrase phrase.'
+            repeated_edit = [bos, *encode_edit_program(source, repetition, tokenizer, config, 24)]
+            programs = [[bos, bos, eos], copied_edit, guarded_edit, repeated_edit]
             width = max(map(len, programs))
             sequences = torch.tensor([ids + [config.pad_token_id] * (width - len(ids)) for ids in programs])
             model = SimpleNamespace(config=config, generate=lambda **kwargs: sequences)
             sources = [source] * len(programs)
             inputs = tokenizer(sources, return_tensors='pt')
             results = generate_predictions(model, tokenizer, sources, inputs, 24)
-            self.assertEqual([row['prediction'] for row, _ in results], [source, source, target])
+            self.assertEqual([row['prediction'] for row, _ in results], [source, source, target, repetition])
             self.assertEqual([row['guarded_prediction'] for row, _ in results], sources)
-            self.assertEqual([row['edit_status'] for row, _ in results], ['retain', 'noop_edit', 'edited'])
-            self.assertEqual([row['fallback'] for row, _ in results], [None, None, 'changed_negation'])
+            self.assertEqual([row['edit_status'] for row, _ in results], ['retain', 'noop_edit', 'edited', 'edited'])
+            self.assertEqual([row['fallback'] for row, _ in results],
+                             [None, None, 'changed_negation', 'new_word_repetition'])
+            self.assertEqual(results[-1][0]['quality_error'], 'new_word_repetition')
+            self.assertIsNone(results[-1][0]['fact_error'])
 
     def test_scores_final_edit_positions_against_the_reference(self):
         row = dict(source='We get access to those datasets.', reference='We gain access to the datasets.',
@@ -92,6 +126,11 @@ class SpanEditTests(unittest.TestCase):
              'This approach is up to 12 optimal for the baseline.', 'changed_numeric_comparison'),
             ('Bio-T5 extracts the annotations.', 'The model extracts the annotations.', 'changed_technical_identifier'),
             ('We use the image features.', 'We use the VQA image features.', 'changed_technical_identifier'),
+            ('We cite Chen et al. (2009).', 'We cite Li et al. (2009).', 'changed_citation'),
+            ('We use a non projective parse.', 'We use a projective parse.', 'changed_negated_term'),
+            ('We use a non projective parse.', 'We use a non-projective parse.', None),
+            ('We use a non-projective parse.', 'We use a nonprojective parse.', None),
+            ('The work of Chen and Li (2009) applies.', 'The work of Chen & Li (2009) applies.', None),
             ('This approach is upto 12 times faster than the baseline.',
              'This method is up to 12 times faster than the baseline.', None),
             ("The model doesn't improve accuracy.", 'The model does not improve accuracy.', None),
@@ -100,6 +139,20 @@ class SpanEditTests(unittest.TestCase):
         for source, candidate, expected in cases:
             with self.subTest(source=source, candidate=candidate):
                 self.assertEqual(span_fact_error(source, candidate), expected)
+
+    def test_surface_guard_preserves_existing_text_and_blocks_new_corruption(self):
+        cases = [
+            ('We study parsing.', 'We study (parsing.', [], 'unbalanced_delimiters'),
+            ('The label is "data".', 'The label is "\ufffddata".', [], 'introduced_replacement_character'),
+            ('We use Levenshtein distance.', 'We use Levenshte in distance.',
+             [LexicalEdit(6, 18, ' Levenshtein', ' Levenshte in')], 'split_capitalized_word'),
+            ('The data suggests that that example matters.', 'The data suggest that that example matters.', [], None),
+            ('The code uses [an open marker.', 'The code uses an open marker.', [], None),
+            ('We analyze templates.', 'We analyze template-based examples.', [], None),
+        ]
+        for source, candidate, edits, expected in cases:
+            with self.subTest(candidate=candidate):
+                self.assertEqual(span_quality_error(source, candidate, edits), expected)
 
     def test_edit_targets_round_trip_with_literal_kept_text(self):
         source = '  We use a corpus this kind to describe  physical appearance.\n'
@@ -153,7 +206,9 @@ class SpanEditTests(unittest.TestCase):
 
         self.assertEqual(choose([4], [4], first=True), [1, 1])
         self.assertEqual(choose([4, base + 1], [base + 3, base]), [base + 1, base])
+        self.assertEqual(decoder.payload_ranges().tolist(), [[0, 0], [0, 0]])
         self.assertEqual(choose([base, 2, base + 2], [2, base]), [base + 2, base])
+        self.assertEqual(decoder.payload_ranges().tolist(), [[1, 2], [0, 0]])
         self.assertEqual(choose([3, base + 1, 4], [2, base, 5]), [4, 5])
         self.assertEqual(choose([base + 2, 2], [base + 1, 2], remaining=2), [2, 2])
 
@@ -222,7 +277,7 @@ class SpanEditTests(unittest.TestCase):
                 result = run(args)
                 metrics = evaluate_checkpoint(evaluation_parser().parse_args([
                     '--data', str(root), '--checkpoint', str(output), '--split', 'validation',
-                    '--device', 'cpu', '--max-new-tokens', '26', '--span-copy-scale', '.5']))
+                    '--device', 'cpu', '--max-new-tokens', '26', '--span-copy-scale', '.5', '--span-local-copy']))
             saved, _, _ = load_checkpoint(output, 'cpu')
             self.assertEqual(saved.config.text_vocab_size, len(tokenizer))
             self.assertEqual(saved.config.edit_position_count, 25)
@@ -230,17 +285,20 @@ class SpanEditTests(unittest.TestCase):
             self.assertEqual(result['span_payload_weight'], 2.)
             self.assertTrue(saved.config.span_boundary_pointer)
             self.assertEqual(before, (parent/'weights.pt').read_bytes())
-            evaluated, = read_rows(output/'evaluation'/'validation-26-copy-scale-0.5'/'predictions.jsonl')
-            single = rewrite_neural(row['source'], None, output, 'cpu', max_new_tokens=26, span_copy_scale=.5)
+            evaluated, = read_rows(output/'evaluation'/'validation-26-copy-scale-0.5-local-copy'/'predictions.jsonl')
+            single = rewrite_neural(row['source'], None, output, 'cpu', max_new_tokens=26, span_copy_scale=.5,
+                                    span_local_copy=True)
             self.assertEqual(single['prediction'], row['source'] if single['fallback'] else evaluated['prediction'])
             self.assertEqual(single['edits'], [] if single['fallback'] else evaluated['edits'])
             self.assertEqual(single['prediction'], evaluated['guarded_prediction'])
             self.assertIn('edit_error', evaluated)
             self.assertEqual(single['fact_error'], evaluated['fact_error'])
+            self.assertEqual(single['quality_error'], evaluated['quality_error'])
             self.assertEqual(single['edit_status'], evaluated['edit_status'])
             self.assertIn('fact_error_counts', metrics)
             self.assertEqual(metrics['reference_edit_operation_counts'], dict(insert=1, delete=0, replace=0))
             self.assertIn('guarded_rewrite', metrics)
             self.assertEqual(metrics['span_copy_scale'], .5)
+            self.assertTrue(metrics['span_local_copy'])
             self.assertEqual(sum(metrics['edit_status_counts'].values()), 1)
             self.assertNotIn('candidate', single)

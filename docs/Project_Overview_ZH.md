@@ -82,7 +82,18 @@ P4 对原文位置计算注意力，通过学习得到的权重混合复制概�
 
 带边界指针的 LexiFAR 从已完成的开放词汇 v9 检查点初始化，在 v4 上微调 2,000 步，种子为 42。训练和测试使用 `runs/six_layer_joint_v9_v4_span_boundary_pointer`。本地训练已完成，第 1,500 步在 TETRA 验证集上的合法续接交叉熵最低，为 3.4085。
 
-全量测试使用选中的权重，评估 460 条 TETRA 测试样本，结果写入检查点下的 `evaluation/test-194/`。全量测试待手动运行。[训练指令](LexiFAR_Training.md#train-the-latest-model) · [测试指令](LexiFAR_Training.md#test-the-selected-checkpoint)
+本地 `evaluation/test-194/` 已保存边界指针版的 460 条 TETRA 测试预测。复测使用同一检查点和 `--span-local-copy`，输出到 `evaluation/test-194-local-copy/`，可按样本 ID 比较前后的原始预测、保护后输出及回退原因。复测待手动运行。[训练指令](LexiFAR_Training.md#train-the-latest-model) · [测试指令](LexiFAR_Training.md#test-the-selected-checkpoint)
+
+### 最新测试的逐句诊断
+
+- `tetra-1de69b587e5a42ddc9ad41cd` 在 `cognate groups` 后插入 `groups,`，形成重复。`tetra-9af25400b6aeb7c06ed6abcb` 把 `sentiment` 换成原句别处的 `genericness`，导致两种研究情形变成同一个。
+- `tetra-8b2ade57c7d3645b1a8f8aa4` 删除 `non projectivity` 的 `non`，反转术语含义。`tetra-f3ff55be044dfb9cb24fb597` 改坏作者名并保留年份，原保护规则放行了这两类错误。
+- `tetra-3c13136670adb785e0482a7e` 把 `Levenshtein` 拆成 `Levenshte in`。另有预测新增 Unicode 替换字符和未闭合的括号。`tetra-ef8038568fdba2f5561b9c0a` 原样保留了需补齐冠词和句式的 `key to this task is work of feature engineering`。
+- `tetra-9569257549459c758042e8cb` 选中了参考确实修改的 `beat`，但用 `beyond` 取代谓语，参考使用 `surpassed`。`tetra-e72009770e322644d5b525d8` 的 `multi-pass → multipass` 保留术语含义，是合理的拼写改动。
+
+P4 以前可以直接复制全句子词。新解码选项只保留选中源跨度内的复制概率，将其余概率交给词表生成。生成阶段仍使用整句上下文。回退增加了作者与年份、否定术语、重复、句中大写开头词拆分、括号与替换字符检查。JSONL 中的 `prediction` 保留模型候选，`guarded_prediction` 和 `fallback` 记录交付结果及原因。
+
+漏改和词性选错需要训练侧补充监督。先从训练语料筛选真实的冠词、介词、主谓一致及短语插删，并为人工确认无需修改的句子标注 `KEEP`。从训练句中构造把邻近词错放到编辑处的负例，监督模型保留和句子搭配的替换。验证时逐句核对修订位置、句法完整性和事实保留。
 
 ## 已有运行的逐条结果
 
@@ -174,6 +185,7 @@ v6 已保存同一检查点启用和停用引导的两份验证预测。v7 语�
 
 | 日期 | 改动 | 验证与状态 |
 | --- | --- | --- |
+| 2026-12-11 | 根据边界指针版的逐句预测增加跨度内复制选项，以及引文、否定术语和文本破损回退。 | 已核对最新测试预测的原句、参考和返回文本，静态检查生成入口及 PowerShell。回归测试与同检查点复测待手动运行。 |
 | 2026-12-11 | 为 Slidev 的安装、启动、构建和预览命令指定演示目录，修复从仓库根目录启动时的 npm 清单定位错误。 | 已核对 npm 日志、项目清单、锁文件和 PowerShell 命令。安装、放映与离线构建待手动运行。 |
 | 2026-12-11 | 将期末演示压缩为 6 页，按 5 分钟安排讲稿，用同一例句分步演示四段计算，并纳入最新可选边界指针和既有 TETRA 实测对照。 | 已静态解析页数、讲稿与点击状态，编译 Vue 模板，核对词表、模型计算和同划分验证指标。浏览器实播、离线构建和实际时长待手动验证。 |
 | 2026-12-11 | 将模型运行指令集中为边界指针版的训练和全量测试两段，同步 README、架构说明和中文总览。 | 已静态核对 PowerShell、参数和链接，已核对本地 2,000 步训练完成记录，最新检查点的全量测试待手动运行。 |

@@ -29,6 +29,8 @@ def parser():
     p.add_argument('--no-word-guidance', action='store_true', help='Disable word guidance for neural sentence rewrites')
     p.add_argument('--max-new-tokens', type=int, default=192, help='Maximum generated tokens per example')
     p.add_argument('--span-copy-scale', type=float, default=1., help='Scale the learned span payload copy gate from 0 to 1')
+    p.add_argument('--span-local-copy', action='store_true',
+                   help='Let P4 copy payload tokens only from the selected source range')
     p.add_argument('--device', help='Default: cuda when available, otherwise cpu')
     return p
 
@@ -39,6 +41,8 @@ def evaluation_output_path(args):
         folder += '-no-word-guidance'
     if args.span_copy_scale != 1.:
         folder += f'-copy-scale-{args.span_copy_scale:g}'
+    if args.span_local_copy:
+        folder += '-local-copy'
     return Path(args.output) if args.output else Path(args.checkpoint)/'evaluation'/folder
 
 
@@ -123,6 +127,8 @@ def run(args):
     device = torch.device(args.device or ('cuda' if torch.cuda.is_available() else 'cpu'))
     model, tokenizer, meta = load_checkpoint(root, device)
     model.validate_span_copy_scale(args.span_copy_scale)
+    if args.span_local_copy and not model.config.span_boundary_pointer:
+        raise ValueError('span-local-copy requires a span boundary pointer checkpoint')
     if model.config.span_edits and args.max_new_tokens < 2:
         raise ValueError('Span edits require a generation budget of at least two tokens')
     max_length = meta['max_length']
@@ -166,7 +172,8 @@ def run(args):
             generated = {}
             for depth in depths:
                 generated[depth] = generate_predictions(model, tokenizer, sources, inputs, args.max_new_tokens,
-                                                        depth=depth, span_copy_scale=args.span_copy_scale)
+                                                        depth=depth, span_copy_scale=args.span_copy_scale,
+                                                        span_local_copy=args.span_local_copy)
             shallow = word_task.rewrite_many(sources) if compare_depths else None
             for j, row in enumerate(chosen):
                 base = dict(id=row['id'], source=row['source'], reference=row['target'])
@@ -237,6 +244,7 @@ def run(args):
                    test_set_used=args.split=='test')
     if model.config.span_edits:
         metrics['span_copy_scale'] = args.span_copy_scale
+        metrics['span_local_copy'] = args.span_local_copy
         metrics['span_boundary_pointer'] = model.config.span_boundary_pointer
         metrics['span_loss_protocol'] = ('legal_continuations_after_bos' if model.config.span_boundary_pointer
                                          else 'full_vocabulary')

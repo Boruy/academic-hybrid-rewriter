@@ -22,7 +22,7 @@ Fine-tune the source-conditioned boundary model from the saved v9 checkpoint. Th
 
 ## Test the selected checkpoint
 
-Use the completed boundary-pointer checkpoint to evaluate all 460 TETRA test sentences. The evaluator writes `predictions.csv`, `predictions.jsonl` and `metrics.json` under the checkpoint's `evaluation/test-194/` directory.
+Use the completed boundary-pointer checkpoint to evaluate all 460 TETRA test sentences with span-local copying. The evaluator writes `predictions.csv`, `predictions.jsonl` and `metrics.json` under `evaluation/test-194-local-copy/`. Compare the source, reference, raw `prediction` and `guarded_prediction` by sentence ID with the existing files under `evaluation/test-194/`.
 
 ```powershell
 & {
@@ -33,7 +33,7 @@ Use the completed boundary-pointer checkpoint to evaluate all 460 TETRA test sen
         throw 'Complete boundary-pointer training before testing.'
     }
     & $python -m academic_rewriter.test --checkpoint $checkpoint --data '.cache/academic-pairs-v4' `
-        --split test --limit 0 --batch-size 8 --max-new-tokens 194 --span-copy-scale 1.0
+        --split test --limit 0 --batch-size 8 --max-new-tokens 194 --span-copy-scale 1.0 --span-local-copy
     if ($LASTEXITCODE -ne 0) { throw 'Test evaluation failed. See the output above.' }
 }
 ```

@@ -48,9 +48,11 @@ The constrained P4 loss normalizes over the continuation tokens allowed by the c
 
 ## Inference and evaluation
 
-V9 checkpoints record their open-vocabulary mode, stage layout and boundary-pointer setting in `six_layer_config.json`. Single-sentence inference returns the source and the fallback reason when an edit program fails or changes a protected expression, including explicit negation markers.
+V9 checkpoints record their open-vocabulary mode, stage layout and boundary-pointer setting in `six_layer_config.json`. With `--span-local-copy`, P4 can directly copy source subwords within the selected range. Probability mass assigned outside the range goes back to the vocabulary distribution. Insertions use vocabulary generation, and the decoder still conditions on the full source prefix.
 
-CSV and JSONL align the raw prediction and guarded output with the source and reference. JSONL includes token and edit diagnostics. `metrics.json` reports raw and guarded sentence metrics, reference edit counts and the copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
+Single-sentence inference returns the source and the fallback reason when the program fails, a protected expression changes, or a surface check detects corruption. These checks cover author–year citations, negated terms, new word repetition, split capitalized words, unmatched delimiters and introduced Unicode replacement characters.
+
+CSV and JSONL align the raw prediction and guarded output with the source and reference. JSONL includes token and edit diagnostics with separate `fact_error` and `quality_error` fields. `metrics.json` reports raw and guarded sentence metrics, reference edit counts and the copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
 
 Independent word audits use separately reviewed real examples to measure focused replacement accuracy, unnecessary edit rate and exact sentence accuracy.
 
