@@ -13,20 +13,30 @@ Six English slides follow “We get access.” from a v4 token ID to a source-gr
 
 ## Present from source
 
-Use PowerShell in this directory with Node.js 22.22.0 or newer.
+Use PowerShell with Node.js 22.22.0 or newer. `--prefix` directs npm to the deck's `package.json` and `package-lock.json` from any terminal directory. Adjust `$deck` if your checkout is elsewhere.
 
 ```powershell
-npm.cmd ci
-npm.cmd run dev
+& {
+    $deck = 'P:\MLProject\docs\final-presentation\LexiFAR_Slidev'
+    & npm.cmd --prefix $deck ci
+    if ($LASTEXITCODE -ne 0) { throw 'Slidev dependency installation failed. See the npm output above.' }
+    & npm.cmd --prefix $deck run dev
+}
 ```
 
 Open the [audience view](http://localhost:3030/) or [presenter view](http://localhost:3030/presenter). The right and left arrow keys advance or revisit each computation. Slides 2–5 also have Play, Pause and Replay. Play advances one step every 8.5 seconds and stops at that slide’s final state.
 
 ## Refresh the offline audience copy
 
+Run this block after installing the deck dependencies.
+
 ```powershell
-npm.cmd run build
-npm.cmd run preview
+& {
+    $deck = 'P:\MLProject\docs\final-presentation\LexiFAR_Slidev'
+    & npm.cmd --prefix $deck run build
+    if ($LASTEXITCODE -ne 0) { throw 'Slidev build failed. See the npm output above.' }
+    & npm.cmd --prefix $deck run preview
+}
 ```
 
 Open the [offline audience view](http://127.0.0.1:4518/#/1). After a rebuild, Present-Audience.cmd also serves this copy. An older audience folder will display its earlier deck until rebuilt.
