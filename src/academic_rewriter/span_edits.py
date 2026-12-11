@@ -10,6 +10,8 @@ from .lexical import LexicalEdit
 
 
 _WORD_UNITS = re.compile(r'\s*\S+|\s+\Z')
+_CLOSE_COPIED_SPAN = -2
+SPAN_COPY_CONTRAST_WEIGHT = .5
 
 
 def word_units(text):
@@ -84,6 +86,39 @@ def edit_labels(rows, tokenizer, config, max_length):
     return labels
 
 
+def span_copy_negatives(rows, labels, tokenizer, config):
+    """Mark the first decision that would reproduce a gold edit's source span."""
+    negatives = torch.full_like(labels, -100)
+    special_ids = set(tokenizer.all_special_ids)
+    base = config.text_vocab_size
+    for row, (example, label) in enumerate(zip(rows, labels, strict=True)):
+        source = word_units(example['source'])
+        program = label[label != -100].tolist()
+        cursor = 1
+        while cursor < len(program) - 1:
+            start, stop = (token - base for token in program[cursor:cursor + 2])
+            cursor += 2
+            first = cursor
+            while cursor < len(program) - 1 and program[cursor] < base:
+                cursor += 1
+            if start == stop:
+                continue
+            original = ''.join(source[start:stop])
+            copied = tokenizer.encode(original, add_special_tokens=False)
+            if not copied or special_ids.intersection(copied):
+                continue
+            if tokenizer.decode(copied, clean_up_tokenization_spaces=False) != original:
+                continue
+            target = program[first:cursor]
+            common = next((i for i, (old, new) in enumerate(zip(copied, target)) if old != new),
+                          min(len(copied), len(target)))
+            if common < len(copied):
+                negatives[row, first + common] = copied[common]
+            elif common < len(target):
+                negatives[row, first + common] = _CLOSE_COPIED_SPAN
+    return negatives
+
+
 def span_payload_weights(labels, config, weight):
     """Emphasize inserted and replacement text in the final edit program."""
     payload = (labels >= 0) & (labels < config.text_vocab_size)
@@ -92,7 +127,7 @@ def span_payload_weights(labels, config, weight):
     return (labels != -100).float() + (weight - 1.) * payload.float()
 
 
-def apply_edit_program(source, tokens, tokenizer, config):
+def apply_edit_program(source, tokens, tokenizer, config, *, copied_spans=None):
     """Validate the complete program before copying source slices and inserting replacements."""
     end = len(tokens)
     while end and tokens[end - 1] == config.pad_token_id:
@@ -103,6 +138,7 @@ def apply_edit_program(source, tokens, tokenizer, config):
     base = config.text_vocab_size
     special = set(tokenizer.all_special_ids)
     edits = []
+    copied = []
     next_start = 0
     cursor = 1
     while cursor < end - 1:
@@ -123,6 +159,8 @@ def apply_edit_program(source, tokens, tokenizer, config):
         left, right = offsets[start], offsets[stop]
         if replacement != source[left:right]:
             edits.append(LexicalEdit(left, right, source[left:right], replacement))
+        elif copied_spans is not None and left != right:
+            copied.append(dict(start=left, end=right))
 
     parts = []
     offset = 0
@@ -136,6 +174,8 @@ def apply_edit_program(source, tokens, tokenizer, config):
     prediction = ''.join(pieces)
     if source.strip() and not prediction.strip():
         raise ValueError('Edit program produced an empty sentence')
+    if copied_spans is not None:
+        copied_spans.extend(copied)
     return prediction, edits
 
 
@@ -184,8 +224,9 @@ def span_program_payload_ranges(prefix, config):
     return torch.stack((start, stop), dim=-1).masked_fill(~in_payload[..., None], -1)
 
 
-def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(), weights=None, *, action_weight=0.):
-    """Normalize P4 over legal continuations and optionally supervise the edit decision."""
+def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(), weights=None, *, action_weight=0.,
+                          copy_negatives=None):
+    """Train legal edit tokens, edit actions, and departures from an exact source copy."""
     selected = (targets != -100) & (targets != config.bos_token_id)
     start, stop, await_stop, in_payload, is_boundary = _prefix_edit_state(prefix, config)
     needs_payload = in_payload & is_boundary & (start == stop)
@@ -214,8 +255,24 @@ def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(
         same_text_action = (vocab < base) & (ends_program == (gold == config.eos_token_id)[:, None])
         same_action = torch.where((gold >= base)[:, None], same_boundary_action, same_text_action)
         action_scores = scores.masked_fill(~same_action, -torch.inf)
-        action_loss = (scores.logsumexp(-1) - action_scores.logsumexp(-1)).mean()
+        action_losses = scores.logsumexp(-1) - action_scores.logsumexp(-1)
+        action_loss = action_losses.mean()
+        if copy_negatives is not None:
+            opening = prefix[selected] == config.bos_token_id
+            opening_loss = action_losses.masked_fill(~opening, 0.).sum() / opening.sum().clamp_min(1)
+            action_loss = action_loss + opening_loss
         loss = loss + action_weight * action_loss
+    if copy_negatives is not None:
+        negative = copy_negatives[selected]
+        has_negative = negative != -100
+        negative = negative[has_negative]
+        edit_scores = scores[has_negative]
+        vocab = torch.arange(config.vocab_size, device=prefix.device)
+        ends_span = (vocab >= config.text_vocab_size) | (vocab == config.eos_token_id)
+        reproduces_source = (vocab == negative[:, None]) | ((negative[:, None] == _CLOSE_COPIED_SPAN) & ends_span)
+        alternatives = edit_scores.masked_fill(reproduces_source, -torch.inf)
+        contrast = (edit_scores.logsumexp(-1) - alternatives.logsumexp(-1)).sum() / max(1, len(negative))
+        loss = loss + SPAN_COPY_CONTRAST_WEIGHT * contrast
     return loss
 
 
@@ -236,13 +293,21 @@ class EditProgramDecoder:
     def payload_ranges(self):
         return torch.stack((self.start, self.stop), dim=1).masked_fill(~self.in_payload[:, None], -1)
 
-    def choose(self, logits, *, first, remaining):
+    def choose(self, logits, *, first, remaining, aggregate_start=False):
         if first:
             return torch.full_like(self.counts, self.config.bos_token_id)
         minimum = torch.where(self.await_stop, self.start, self.next_start)
         allowed = _allowed_edit_tokens(self.config, self.payload_ids, self.counts, minimum, self.await_stop,
                                        self.in_payload, self.needs_payload, remaining=remaining)
-        token = logits.masked_fill(~allowed, -torch.inf).argmax(-1)
+        scores = logits.masked_fill(~allowed, -torch.inf)
+        if aggregate_start:
+            # Match the grouped start/retain decision used by the action loss.
+            starts = scores[:, self.config.text_vocab_size:]
+            eos = scores[:, self.config.eos_token_id]
+            token = torch.where(starts.logsumexp(-1) > eos,
+                                starts.argmax(-1) + self.config.text_vocab_size, self.config.eos_token_id)
+        else:
+            token = scores.argmax(-1)
 
         boundary = token - self.config.text_vocab_size
         is_boundary = boundary >= 0

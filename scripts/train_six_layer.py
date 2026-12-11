@@ -12,6 +12,7 @@ PUBLIC_CONFIG = '.cache/academic-pairs-v4/experiment.json'
 OPEN_VOCABULARY_OUTPUT = 'runs/six_layer_joint_v9_v4_open_vocabulary'
 BOUNDARY_POINTER_OUTPUT = 'runs/six_layer_joint_v9_v4_span_boundary_pointer'
 SPAN_CONDITIONED_OUTPUT = 'runs/six_layer_joint_v9_v4_span_conditioned'
+SPAN_COPY_CONTRAST_OUTPUT = 'runs/six_layer_joint_v9_v4_span_copy_contrast'
 
 
 def verify_corpus(config_path, config, data, manifest):
@@ -68,6 +69,8 @@ def main():
                         help='Train P4 to locate whole-word edit boundaries using source attention')
     parser.add_argument('--span-conditioned-payload', action='store_true',
                         help='Train P4 with source-span conditioning, local copying and edit-action supervision')
+    parser.add_argument('--span-copy-contrast', action='store_true',
+                        help='Train P4 with an opening action loss and exact-copy negatives')
     parser.add_argument('--checkpoint-selection', choices=['final', 'best-validation'],
                         help='Override how the checkpoint is chosen')
     parser.add_argument('--early-stopping-patience', type=int,
@@ -112,10 +115,14 @@ def main():
         settings['word_guidance'] = 'open-vocabulary'
     if args.span_conditioned_payload:
         settings['span_conditioned_payload'] = True
+    if args.span_copy_contrast:
+        settings['span_copy_contrast'] = True
     if settings.get('word_guidance') == 'open-vocabulary':
         settings.pop('word_data', None)
         if args.output is None and config.get('corpus_format') == 'public-revisions-v4':
-            if settings.get('span_conditioned_payload'):
+            if settings.get('span_copy_contrast'):
+                settings['output'] = SPAN_COPY_CONTRAST_OUTPUT
+            elif settings.get('span_conditioned_payload'):
                 settings['output'] = SPAN_CONDITIONED_OUTPUT
             else:
                 settings['output'] = BOUNDARY_POINTER_OUTPUT if args.span_boundary_pointer else OPEN_VOCABULARY_OUTPUT

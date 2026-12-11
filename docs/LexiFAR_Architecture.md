@@ -52,13 +52,19 @@ After P4 selects a stop boundary, it reads the mean of the selected source subwo
 
 The reference edit program supplies an auxiliary action target. The loss sums probability over tokens that implement the reference decision, such as opening a range, choosing an insertion stop, emitting text or ending the program. Ending a nonempty range before emitting any payload represents a deletion. The action loss has weight 0.25 inside the training P4 objective. Checkpoint selection uses the unweighted token loss. The completed boundary-pointer checkpoint initializes the model, with the new context projection initialized to zero. [Fine-tuning command](LexiFAR_Training.md#train-the-latest-model)
 
+### Copy contrast and opening decision
+
+The reference program identifies each nonempty source range that needs a change. Copy-contrast training penalizes the first token that would diverge from the reference to reproduce the source range. When the source range is a prefix of the intended replacement, the penalty applies to ending the record at that prefix. Shared tokens remain valid up to the divergence. The copy-contrast loss has weight 0.5, and the opening action receives an additional per-sentence weight of 0.25. The existing AESW retain examples supervise EOS at the opening decision.
+
+At the opening decision, decoding compares the combined probability of legal start boundaries with the probability of EOS. If the model selects an edit, it uses the highest-probability legal start boundary. This follows the same grouping as the training objective. [Fine-tuning command](LexiFAR_Training.md#train-the-latest-model)
+
 ## Inference and evaluation
 
 V9 checkpoints record their open-vocabulary mode, stage layout, boundary pointer and span-conditioning settings in `six_layer_config.json`. Span-conditioned checkpoints use local copying automatically. The decoder still conditions on the full source prefix.
 
 Single-sentence inference returns the source and the fallback reason when the program fails, a protected expression changes, or a surface check detects corruption. These checks cover author–year citations, negated terms, new word repetition, split capitalized words, unmatched delimiters and introduced Unicode replacement characters.
 
-CSV and JSONL align the raw prediction and guarded output with the source and reference. JSONL includes token and edit diagnostics with separate `fact_error` and `quality_error` fields. `metrics.json` reports raw and guarded sentence metrics, reference edit counts and the copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
+CSV and JSONL align the raw prediction and guarded output with the source and reference. JSONL records `copied_spans` as character ranges for attempted edits that reproduce their source text exactly. It also includes token and edit diagnostics with `fact_error` and `quality_error`. `metrics.json` reports raw and guarded sentence metrics, reference edit counts and the copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
 
 Independent word audits use separately reviewed real examples to measure focused replacement accuracy, unnecessary edit rate and exact sentence accuracy.
 

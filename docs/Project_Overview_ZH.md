@@ -80,11 +80,17 @@ P4 对原文位置计算注意力，通过学习得到的权重混合复制概�
 
 ### 最新模型的训练与测试
 
-跨度条件式 P4 从已完成的边界指针检查点 `runs/six_layer_joint_v9_v4_span_boundary_pointer` 初始化，在 v4 上微调 2,000 步，种子为 42。新投影从零初始化，训练结果另存到 `runs/six_layer_joint_v9_v4_span_conditioned`。
+复制对照版从已完成的跨度条件检查点 `runs/six_layer_joint_v9_v4_span_conditioned` 初始化，在 v4 上微调 2,000 步，种子为 42。新训练结果写入 `runs/six_layer_joint_v9_v4_span_copy_contrast`。
 
-微调完成后，测试使用新检查点评估 460 条 TETRA 测试样本，输出到该检查点下的 `evaluation/test-194/`。对照边界指针检查点已保存的 `evaluation/test-194-local-copy/predictions.jsonl`，按样本 ID 检查编辑位置、替换后的句法和事实保留。新微调和测试待手动运行。[训练指令](LexiFAR_Training.md#train-the-latest-model) · [测试指令](LexiFAR_Training.md#test-the-selected-checkpoint)
+微调完成后，测试用新检查点评估 460 条 TETRA 样本，输出到该检查点下的 `evaluation/test-194/`。按样本 ID 对照跨度条件版的原始预测，检查需要的编辑是否发生，以及保护规则为何回退。新微调和测试待手动运行。[训练指令](LexiFAR_Training.md#train-the-latest-model) · [测试指令](LexiFAR_Training.md#test-the-selected-checkpoint)
 
 ### 最新测试的逐句诊断
+
+跨度条件版有 286 条最终原样返回。其中 117 条在开头直接结束，148 条执行了无实际改动的编辑程序，19 条触发保护回退，2 条程序无效。上一轮用局部复制复测时有 45 条直接结束。`tetra-dd5db5af939869b9d2597e85` 保留了 `leads to BLEU improvement`，漏掉冠词 `a`。`tetra-dc4e493a24e96f290a7bcf6b` 生成了编辑程序，原句中的 `computation challenges` 仍待改为 `computational challenges`。
+
+原训练用所有合法起点的总概率学习开启编辑，原解码逐个起点和 EOS 比较。多个起点分摊概率时，EOS 容易先被选中。新模型按起点总概率与 EOS 决定是否开启编辑，选中编辑后再预测具体起点。训练额外监督首步动作，并在参考要求改动的源跨度上惩罚复现原文的首个分歧决策。AESW 的保留样本仍监督开头的 EOS。`copied_spans` 会在逐句输出中列出被原样写回的字符范围。
+
+### 边界指针版的逐句记录
 
 - `tetra-1de69b587e5a42ddc9ad41cd` 在 `cognate groups` 后插入 `groups,`，形成重复。`tetra-9af25400b6aeb7c06ed6abcb` 把 `sentiment` 换成原句别处的 `genericness`，导致两种研究情形变成同一个。
 - `tetra-8b2ade57c7d3645b1a8f8aa4` 删除 `non projectivity` 的 `non`，反转术语含义。`tetra-f3ff55be044dfb9cb24fb597` 改坏作者名并保留年份，原保护规则放行了这两类错误。
@@ -185,6 +191,7 @@ v6 已保存同一检查点启用和停用引导的两份验证预测。v7 语�
 
 | 日期 | 改动 | 验证与状态 |
 | --- | --- | --- |
+| 2026-12-11 | 根据跨度条件版的原样输出，对齐 P4 的首步动作训练与解码，并增加参考要求修改时的复制负例。逐句输出记录原样写回的跨度。 | 已核对 460 条预测文本和编辑记录，静态检查训练、生成及命令。回归、新微调与复测待手动运行。 |
 | 2026-12-11 | 根据局部复制复测的错位插词和词性错误，训练 P4 的跨度上下文投影，并加入编辑动作监督。 | 已逐句核对代表样本并静态检查训练、缓存解码及命令。新增缓存一致性和权重加载回归用例，微调、测试及回归待手动运行。 |
 | 2026-12-11 | 根据边界指针版的逐句预测增加跨度内复制选项，以及引文、否定术语和文本破损回退。 | 已核对最新测试预测的原句、参考和返回文本，静态检查生成入口及 PowerShell。回归测试与同检查点复测待手动运行。 |
 | 2026-12-11 | 为 Slidev 的安装、启动、构建和预览命令指定演示目录，修复从仓库根目录启动时的 npm 清单定位错误。 | 已核对 npm 日志、项目清单、锁文件和 PowerShell 命令。安装、放映与离线构建待手动运行。 |

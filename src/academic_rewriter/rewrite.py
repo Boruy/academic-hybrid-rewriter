@@ -165,8 +165,10 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
 
     results = []
     for source, tokens in zip(sources, sequences.tolist(), strict=True):
+        copied_spans = []
         try:
-            prediction, edits = apply_edit_program(source, tokens[1:], tokenizer, model.config)
+            prediction, edits = apply_edit_program(source, tokens[1:], tokenizer, model.config,
+                                                   copied_spans=copied_spans)
         except ValueError as error:
             result = dict(prediction=source, edits=[], edit_error=str(error), fact_error=None,
                           quality_error=None, edit_status='invalid_program')
@@ -185,7 +187,8 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
             fallback = 'invalid_edit_program'
         else:
             fallback = result['fact_error'] or result['quality_error']
-        result.update(guarded_prediction=source if fallback else result['prediction'], fallback=fallback)
+        result.update(guarded_prediction=source if fallback else result['prediction'], fallback=fallback,
+                      copied_spans=copied_spans)
         results.append((result, tokens))
     return results
 
@@ -262,7 +265,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
                       fact_error=generated['fact_error'], quality_error=generated['quality_error'],
                       edit_status=generated['edit_status'], span_copy_scale=span_copy_scale,
                       span_local_copy=span_local_copy or config.span_conditioned_payload,
-                      span_conditioned_payload=config.span_conditioned_payload)
+                      span_conditioned_payload=config.span_conditioned_payload,
+                      span_copy_contrast=config.span_copy_contrast, copied_spans=generated['copied_spans'])
     return result
 
 

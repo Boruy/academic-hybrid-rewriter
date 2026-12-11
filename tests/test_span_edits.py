@@ -15,8 +15,9 @@ from academic_rewriter.rewrite import (generate_predictions, load_checkpoint, re
                                        span_quality_error)
 from academic_rewriter.run import build_subword_tokenizer, parser, read_rows, run
 from academic_rewriter.six_layer import SixLayerConfig, SixLayerRewriter, SourceCopyHead
-from academic_rewriter.span_edits import (EditProgramDecoder, apply_edit_program, constrained_edit_loss,
-                                          encode_edit_program, span_boundary_anchors, span_payload_copy_mask,
+from academic_rewriter.span_edits import (EditProgramDecoder, _CLOSE_COPIED_SPAN, apply_edit_program,
+                                          constrained_edit_loss, edit_labels, encode_edit_program,
+                                          span_boundary_anchors, span_copy_negatives, span_payload_copy_mask,
                                           span_payload_weights)
 from academic_rewriter.test import parser as evaluation_parser, run as evaluate_checkpoint, sentence_metrics
 
@@ -109,6 +110,8 @@ class SpanEditTests(unittest.TestCase):
             self.assertEqual([row['edit_status'] for row, _ in results], ['retain', 'noop_edit', 'edited', 'edited'])
             self.assertEqual([row['fallback'] for row, _ in results],
                              [None, None, 'changed_negation', 'new_word_repetition'])
+            self.assertEqual(results[1][0]['copied_spans'], [dict(start=0, end=4)])
+            self.assertFalse(results[0][0]['copied_spans'])
             self.assertEqual(results[-1][0]['quality_error'], 'new_word_repetition')
             self.assertIsNone(results[-1][0]['fact_error'])
 
@@ -236,6 +239,67 @@ class SpanEditTests(unittest.TestCase):
         self.assertLess(logits.grad[0, 6, 4].item(), 0.)
         self.assertLess(logits.grad[0, 7, 2].item(), 0.)
 
+    def test_opening_decision_aggregates_edit_starts_and_can_keep_the_source(self):
+        config = SixLayerConfig(vocab_size=13, d_model=16, max_positions=10, depth='joint',
+                                prediction_stages=4, fuse_stage_outputs=True, span_edits=True,
+                                word_replacements=word_replacements(WORDS))
+        decoder = EditProgramDecoder(config, [2, 2], 'cpu')
+        base = config.text_vocab_size
+        logits = torch.full((2, config.vocab_size), -100.)
+        logits[:, config.eos_token_id] = 0.
+        logits[0, base:base + 3] = -.5
+        logits[1, base:base + 3] = -2.
+        self.assertEqual(decoder.choose(logits, first=False, remaining=10, aggregate_start=True).tolist(),
+                         [base, config.eos_token_id])
+
+    def test_copy_negatives_mark_source_divergence_only_on_real_edits(self):
+        class CharacterTokenizer:
+            all_special_ids = (0, 1, 2, 3)
+
+            def __len__(self):
+                return 132
+
+            def encode(self, text, *, add_special_tokens):
+                return [ord(char) + 4 for char in text]
+
+            def decode(self, ids, *, clean_up_tokenization_spaces):
+                return ''.join(chr(token - 4) for token in ids)
+
+        tokenizer = CharacterTokenizer()
+        config = config_for(tokenizer)
+        rows = [
+            dict(source='We use data.', target='We apply data.'),
+            dict(source='We use new data.', target='We use newer data.'),
+            dict(source='We often use data.', target='We use data.'),
+            dict(source='We use data.', target='We use more data.'),
+            dict(source='We use data.', target='We use data.'),
+        ]
+        labels = edit_labels(rows, tokenizer, config, 24)
+        negatives = span_copy_negatives(rows, labels, tokenizer, config)
+        self.assertEqual(negatives.ne(-100).nonzero().tolist(), [[0, 4], [1, 7], [2, 3]])
+        self.assertEqual(negatives[0, 4].item(), ord('u') + 4)
+        self.assertEqual(negatives[1, 7].item(), _CLOSE_COPIED_SPAN)
+        self.assertEqual(negatives[2, 3].item(), ord(' ') + 4)
+        self.assertEqual(labels[2, 3].item(), config.eos_token_id)
+
+    def test_copy_contrast_penalizes_copying_or_closing_a_verbatim_span(self):
+        config = SixLayerConfig(vocab_size=13, d_model=16, max_positions=10, depth='joint',
+                                prediction_stages=4, fuse_stage_outputs=True, span_edits=True,
+                                word_replacements=word_replacements(WORDS))
+        base = config.text_vocab_size
+        prefix = torch.tensor([[1, 4, 5, 2, 1, base + 1, base + 2]])
+        targets = torch.tensor([[-100, -100, -100, 1, base + 1, base + 2, 4]])
+        logits = torch.zeros(1, prefix.size(1), config.vocab_size)
+        counts = torch.tensor([2])
+        plain = constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=[3])
+        for unwanted, alternatives in ((5, 5), (_CLOSE_COPIED_SPAN, 4), (-100, 6)):
+            with self.subTest(unwanted=unwanted):
+                negatives = torch.full_like(targets, -100)
+                negatives[0, -1] = unwanted
+                contrast = constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=[3],
+                                                 copy_negatives=negatives)
+                torch.testing.assert_close(contrast, plain + .5 * math.log(6 / alternatives))
+
     def test_boundary_pointer_anchors_are_causal_and_match_cached_logits(self):
         sources = ['Café adds two.', 'Keep.']
         with tempfile.TemporaryDirectory() as directory:
@@ -301,6 +365,7 @@ class SpanEditTests(unittest.TestCase):
 
     def test_adapt_a_fused_checkpoint_and_export_applied_edits(self):
         row = dict(id='sample', source='We use a corpus this kind.', target='We use a corpus of this kind.')
+        replacement = dict(id='replace', source='We use a method.', target='We employ a method.')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             parent, output = root/'parent', root/'output'
@@ -314,12 +379,14 @@ class SpanEditTests(unittest.TestCase):
             words = root/'words.jsonl'
             words.write_text(json.dumps(WORDS[0])+'\n', encoding='utf-8')
             for split in ('train', 'validation'):
-                (root/(split+'.jsonl')).write_text(json.dumps(row)+'\n', encoding='utf-8')
+                examples = [row, replacement] if split == 'train' else [row]
+                content = ''.join(json.dumps(example)+'\n' for example in examples)
+                (root/(split+'.jsonl')).write_text(content, encoding='utf-8')
             args = parser().parse_args(['--data', str(root), '--output', str(output), '--word-data', str(words),
                                         '--init-checkpoint', str(parent), '--span-edits', '--device', 'cpu',
-                                        '--steps', '1', '--batch-size', '1', '--max-length', '24',
+                                        '--steps', '1', '--batch-size', '2', '--max-length', '24',
                                         '--checkpoint-selection', 'final', '--span-payload-weight', '2',
-                                        '--span-conditioned-payload'])
+                                        '--span-copy-contrast'])
             with contextlib.redirect_stdout(io.StringIO()):
                 result = run(args)
                 metrics = evaluate_checkpoint(evaluation_parser().parse_args([
@@ -331,8 +398,11 @@ class SpanEditTests(unittest.TestCase):
             self.assertEqual(result['added_edit_boundary_embeddings'], 25)
             self.assertEqual(result['span_payload_weight'], 2.)
             self.assertEqual(result['span_action_loss_weight'], .25)
+            self.assertEqual(result['span_copy_contrast_weight'], .5)
+            self.assertEqual(result['span_opening_loss_weight'], .25)
             self.assertTrue(saved.config.span_boundary_pointer)
             self.assertTrue(saved.config.span_conditioned_payload)
+            self.assertTrue(saved.config.span_copy_contrast)
             self.assertGreater(torch.count_nonzero(saved.span_payload_projection.weight).item(), 0)
             self.assertEqual(before, (parent/'weights.pt').read_bytes())
             evaluated, = read_rows(output/'evaluation'/'validation-26-copy-scale-0.5'/'predictions.jsonl')
@@ -350,5 +420,6 @@ class SpanEditTests(unittest.TestCase):
             self.assertEqual(metrics['span_copy_scale'], .5)
             self.assertTrue(metrics['span_local_copy'])
             self.assertTrue(metrics['span_conditioned_payload'])
+            self.assertTrue(metrics['span_copy_contrast'])
             self.assertEqual(sum(metrics['edit_status_counts'].values()), 1)
             self.assertNotIn('candidate', single)

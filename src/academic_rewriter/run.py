@@ -10,7 +10,8 @@ from .joint_words import checkpoint_word_task, edit_target_weights, word_replace
 from .lexical import read_lexical_training
 from .rewrite import generate_predictions
 from .six_layer import CHECKPOINT_DEPTHS, MIDDLE_BLOCKS, RECURRENT_BLOCKS, SixLayerConfig, SixLayerRewriter
-from .span_edits import edit_labels, span_boundary_anchors, span_payload_weights
+from .span_edits import (SPAN_COPY_CONTRAST_WEIGHT, edit_labels, span_boundary_anchors, span_copy_negatives,
+                         span_payload_weights)
 
 SPAN_ACTION_LOSS_WEIGHT = .25
 
@@ -73,12 +74,15 @@ def _prepare_batch(rows, tokenizer, device, max_length, word_task=None, *, model
     if span_mode:
         if max(x['input_ids'].size(1), labels.size(1)) > max_length:
             raise ValueError('Span editing requires the complete source and reference within max-length')
-        inputs['edit_labels'] = edit_labels(rows, tokenizer, model_config, max_length).to(device)
+        programs = edit_labels(rows, tokenizer, model_config, max_length)
+        inputs['edit_labels'] = programs.to(device)
         if pointer:
             inputs['boundary_anchors'] = span_boundary_anchors(sources, x, model_config).to(device)
             inputs['edit_special_ids'] = tuple(tokenizer.all_special_ids)
         if model_config.span_conditioned_payload and supervise_edits:
             inputs['span_action_weight'] = SPAN_ACTION_LOSS_WEIGHT
+        if model_config.span_copy_contrast and supervise_edits:
+            inputs['edit_copy_negatives'] = span_copy_negatives(rows, programs, tokenizer, model_config).to(device)
         if span_payload_weight > 1.:
             inputs['edit_label_weights'] = span_payload_weights(inputs['edit_labels'], model_config, span_payload_weight)
     if edit_weight > 1.:
@@ -257,7 +261,9 @@ def run(args):
     if open_words:
         args.word_data = None
     span_mode = bool(args.span_edits) or (six_config.span_edits if parent else False)
-    conditioned_payload = args.span_conditioned_payload or (six_config.span_conditioned_payload if parent else False)
+    copy_contrast = args.span_copy_contrast or (six_config.span_copy_contrast if parent else False)
+    conditioned_payload = (args.span_conditioned_payload or copy_contrast
+                           or (six_config.span_conditioned_payload if parent else False))
     pointer_mode = (args.span_boundary_pointer or conditioned_payload
                     or (six_config.span_boundary_pointer if parent else False))
     if pointer_mode and not (span_mode and (six_config.source_copy if parent else args.source_copy)):
@@ -312,13 +318,16 @@ def run(args):
             self_conditioned_guidance=args.word_guidance == 'self-conditioned', open_vocabulary_words=open_words,
             source_copy=bool(args.source_copy), contextual_edits=bool(args.contextual_edits), span_edits=span_mode,
             recurrent_block=args.recurrent_block or 'rnn', middle_block=args.middle_block or 'transformer',
-            span_boundary_pointer=pointer_mode, span_conditioned_payload=conditioned_payload)
+            span_boundary_pointer=pointer_mode, span_conditioned_payload=conditioned_payload,
+            span_copy_contrast=copy_contrast)
     elif upgrade_spans:
         six_config = replace(six_config, span_edits=True, vocab_size=len(tokenizer) + six_config.max_positions // 2,
-                             span_boundary_pointer=pointer_mode, span_conditioned_payload=conditioned_payload)
-    elif upgrade_payload or pointer_mode != six_config.span_boundary_pointer:
+                             span_boundary_pointer=pointer_mode, span_conditioned_payload=conditioned_payload,
+                             span_copy_contrast=copy_contrast)
+    elif (upgrade_payload or pointer_mode != six_config.span_boundary_pointer
+          or copy_contrast != six_config.span_copy_contrast):
         six_config = replace(six_config, span_boundary_pointer=pointer_mode,
-                             span_conditioned_payload=conditioned_payload)
+                             span_conditioned_payload=conditioned_payload, span_copy_contrast=copy_contrast)
     if open_words and not isinstance(tokenizer.backend_tokenizer.decoder, decoders.ByteLevel):
         raise ValueError('Open-vocabulary words require a byte-level tokenizer')
     tokenizer.padding_side='right'; tokenizer.save_pretrained(out/'tokenizer')
@@ -556,8 +565,12 @@ def run(args):
         result['span_payload_weight'] = args.span_payload_weight
         result['span_boundary_pointer'] = six_config.span_boundary_pointer
         result['span_conditioned_payload'] = six_config.span_conditioned_payload
+        result['span_copy_contrast'] = six_config.span_copy_contrast
     if six_config.span_conditioned_payload:
         result['span_action_loss_weight'] = SPAN_ACTION_LOSS_WEIGHT
+    if six_config.span_copy_contrast:
+        result['span_opening_loss_weight'] = SPAN_ACTION_LOSS_WEIGHT
+        result['span_copy_contrast_weight'] = SPAN_COPY_CONTRAST_WEIGHT
     if six_config.span_boundary_pointer:
         result['checkpoint_selection_metric'] = 'Fused final validation cross-entropy over legal continuations after BOS'
         result['cross_entropy_comparability'] = 'Compare P4 CE only within the same tokenizer and span loss protocol.'
@@ -616,6 +629,8 @@ def parser():
                    help='Score P4 boundaries against source words, with loss over legal continuations after BOS')
     p.add_argument('--span-conditioned-payload', action='store_true',
                    help='Train P4 payloads with selected source context, local copying and edit-action supervision')
+    p.add_argument('--span-copy-contrast', action='store_true',
+                   help='Train P4 to distinguish required span edits from exact source copies')
     p.add_argument('--d-model',type=int,default=192,help='Six-layer hidden width')
     p.add_argument('--attention-heads',type=int,default=4,help='Six-layer attention head count')
     p.add_argument('--ffn-dim',type=int,default=768,help='Six-layer Transformer feed-forward width')
