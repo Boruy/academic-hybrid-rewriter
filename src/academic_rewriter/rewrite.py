@@ -261,7 +261,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
         result.update(edits=[] if fallback else generated['edits'], edit_error=generated['edit_error'],
                       fact_error=generated['fact_error'], quality_error=generated['quality_error'],
                       edit_status=generated['edit_status'], span_copy_scale=span_copy_scale,
-                      span_local_copy=span_local_copy)
+                      span_local_copy=span_local_copy or config.span_conditioned_payload,
+                      span_conditioned_payload=config.span_conditioned_payload)
     return result
 
 

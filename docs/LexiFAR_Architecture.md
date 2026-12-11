@@ -46,9 +46,15 @@ The boundary pointer anchors each boundary before a source unit to that unit's f
 
 The constrained P4 loss normalizes over the continuation tokens allowed by the current program state. It starts after the forced BOS and retains the training weight on payload tokens. A start boundary must be followed by a valid stop boundary. An insertion must generate text before it can end its record. The decoding budget reserves room for those required tokens, and tokenizer special IDs are excluded from payloads. An unfinished program still triggers source fallback.
 
+### Span-conditioned payload and edit actions
+
+After P4 selects a stop boundary, it reads the mean of the selected source subword keys and the keys immediately before and after the range. A learned projection adds this context to the features used by the text vocabulary. An insertion uses the neighboring keys at its zero-width range. Boundary prediction keeps using the fused source-conditioned features. Local copying applies during both training and cached generation, and any copy probability outside the range goes to text generation.
+
+The reference edit program supplies an auxiliary action target. The loss sums probability over tokens that implement the reference decision, such as opening a range, choosing an insertion stop, emitting text or ending the program. Ending a nonempty range before emitting any payload represents a deletion. The action loss has weight 0.25 inside the training P4 objective. Checkpoint selection uses the unweighted token loss. The completed boundary-pointer checkpoint initializes the model, with the new context projection initialized to zero. [Fine-tuning command](LexiFAR_Training.md#train-the-latest-model)
+
 ## Inference and evaluation
 
-V9 checkpoints record their open-vocabulary mode, stage layout and boundary-pointer setting in `six_layer_config.json`. With `--span-local-copy`, P4 can directly copy source subwords within the selected range. Probability mass assigned outside the range goes back to the vocabulary distribution. Insertions use vocabulary generation, and the decoder still conditions on the full source prefix.
+V9 checkpoints record their open-vocabulary mode, stage layout, boundary pointer and span-conditioning settings in `six_layer_config.json`. Span-conditioned checkpoints use local copying automatically. The decoder still conditions on the full source prefix.
 
 Single-sentence inference returns the source and the fallback reason when the program fails, a protected expression changes, or a surface check detects corruption. These checks cover author–year citations, negated terms, new word repetition, split capitalized words, unmatched delimiters and introduced Unicode replacement characters.
 

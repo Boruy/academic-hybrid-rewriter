@@ -16,7 +16,8 @@ from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 from transformers.modeling_outputs import CausalLMOutput
 
 from .models import ReferenceMamba
-from .span_edits import EditProgramDecoder, constrained_edit_loss, payload_vocabulary, span_payload_copy_mask
+from .span_edits import (EditProgramDecoder, constrained_edit_loss, payload_vocabulary,
+                         span_payload_copy_mask, span_program_payload_ranges)
 
 NEURAL_DEPTHS = {'medium': 4, 'deep': 6}
 CHECKPOINT_DEPTHS = ('joint', *NEURAL_DEPTHS)
@@ -62,6 +63,7 @@ class SixLayerConfig:
     self_conditioned_guidance: bool = False
     open_vocabulary_words: bool = False
     span_boundary_pointer: bool = False
+    span_conditioned_payload: bool = False
 
     def __post_init__(self):
         if self.recurrent_block not in RECURRENT_BLOCKS:
@@ -86,6 +88,8 @@ class SixLayerConfig:
             raise ValueError('Span edits require the fused final prediction')
         if self.span_boundary_pointer and not (self.span_edits and self.source_copy):
             raise ValueError('The span boundary pointer requires span edits and source copying')
+        if self.span_conditioned_payload and not self.span_boundary_pointer:
+            raise ValueError('Span-conditioned payloads require the span boundary pointer')
         if self.contextual_edits and not self.source_copy:
             raise ValueError('Contextual edit guidance requires source copying')
         if self.candidate_guidance and (self.prediction_stages != 4 or not self.replacement_labels):
@@ -355,6 +359,10 @@ class SixLayerRewriter(nn.Module):
             self.segment_embedding.weight.mul_(self.input_embedding_init_std)
             self.token_embedding.weight[config.pad_token_id].zero_()
         self.copy_head = SourceCopyHead(config) if config.source_copy else None
+        self.span_payload_projection = (nn.Linear(3 * config.d_model, config.d_model, bias=False)
+                                        if config.span_conditioned_payload else None)
+        if self.span_payload_projection is not None:
+            nn.init.zeros_(self.span_payload_projection.weight)
 
     def _resolve_depth(self, depth):
         depth = self.sentence_depths[-1] if depth is None else depth
@@ -362,7 +370,7 @@ class SixLayerRewriter(nn.Module):
             raise ValueError(f'{depth} generation is unavailable for a {self.config.depth} checkpoint')
         return depth
 
-    def _project(self, hidden, depth, stage_features=None):
+    def _project_features(self, hidden, depth, stage_features=None):
         norm = self.medium_output_norm if depth == 'medium' and self.medium_output_norm is not None else self.output_norm
         layer = NEURAL_DEPTHS[depth]
         if self.final_fusion is not None and depth == 'deep':
@@ -372,11 +380,17 @@ class SixLayerRewriter(nn.Module):
             projected = stage_features[layer]
         else:
             projected = self._prediction_features(hidden, layer)
-        features = norm(projected)
+        return norm(projected)
+
+    def _project_logits(self, features, depth, payload_bias=None):
         vocabulary = self.token_embedding.weight
         if self.config.span_edits and depth != 'deep':
             vocabulary = vocabulary[:self.config.text_vocab_size]
-        return features, F.linear(features, vocabulary)
+        if payload_bias is None:
+            return F.linear(features, vocabulary)
+        base = self.config.text_vocab_size
+        return torch.cat((F.linear(features + payload_bias, vocabulary[:base]),
+                          F.linear(features, vocabulary[base:])), dim=-1)
 
     def _copy_bias(self, word_guidance):
         if not self.config.contextual_edits or word_guidance is None:
@@ -384,17 +398,43 @@ class SixLayerRewriter(nn.Module):
         # Use the final unexpanded edit weights so a nearby edit does not penalize copying a neighbor.
         return -word_guidance[..., -1, -1]
 
+    def _span_payload_bias(self, keys, anchors, ranges, allowed):
+        start, stop = ranges.unbind(-1)
+        left = anchors.gather(1, (start - 1).clamp_min(0)).masked_fill(start <= 0, 0)
+        right = anchors.gather(1, stop.clamp_min(0))
+        rows = torch.arange(keys.size(0), device=keys.device)[:, None]
+        span = (allowed.to(keys.dtype) @ keys) / allowed.sum(-1, keepdim=True).clamp_min(1)
+        context = torch.cat((keys[rows, left], span, keys[rows, right]), dim=-1)
+        bias = self.span_payload_projection(context)
+        return bias.masked_fill((start < 0)[..., None], 0.)
+
+    def _copy_logits(self, features, keys, tokens, allowed, source_bias, *, copy_scale=1.,
+                     boundary_anchors=None, query_positions=None, payload_ranges=None):
+        copy_mask = payload_bias = None
+        if payload_ranges is not None:
+            copy_mask = span_payload_copy_mask(boundary_anchors, payload_ranges, keys.size(1))
+            if self.span_payload_projection is not None:
+                payload_bias = self._span_payload_bias(keys, boundary_anchors, payload_ranges, copy_mask & allowed)
+                copy_mask = copy_mask | (payload_ranges[..., :1] < 0)
+        logits = self._project_logits(features, 'deep', payload_bias)
+        return self.copy_head(features, logits, keys, tokens, allowed, source_bias,
+                              copy_scale=copy_scale, boundary_anchors=boundary_anchors,
+                              query_positions=query_positions, payload_copy_mask=copy_mask)
+
     def _sequence_projection(self, hidden, depth, stage_features, tokens, mask, segments, word_guidance,
                              boundary_anchors=None):
-        features, logits = self._project(hidden, depth, stage_features)
+        features = self._project_features(hidden, depth, stage_features)
         if self.copy_head is None or depth != 'deep':
-            return logits
+            return self._project_logits(features, depth)
         source = self.copy_head.copyable(tokens, mask, segments)
         positions = torch.arange(tokens.size(1), device=tokens.device)
         causal = positions[:, None] >= positions
-        return self.copy_head(features, logits, self.copy_head.key(features), tokens,
-                              source[:, None, :] & causal, self._copy_bias(word_guidance),
-                              boundary_anchors=boundary_anchors, query_positions=positions)
+        ranges = (span_program_payload_ranges(tokens, self.config)
+                  if self.span_payload_projection is not None else None)
+        return self._copy_logits(features, self.copy_head.key(features), tokens,
+                                 source[:, None, :] & causal, self._copy_bias(word_guidance),
+                                 boundary_anchors=boundary_anchors, query_positions=positions,
+                                 payload_ranges=ranges)
 
     def _prediction_features(self, hidden, layer):
         if self.mid_predictions is None:
@@ -545,7 +585,7 @@ class SixLayerRewriter(nn.Module):
         return outputs, torch.stack(guides, dim=2)
 
     def _labeled_outputs(self, input_ids, attention_mask, labels, depths, word_guidance, label_weights=None,
-                         *, source_focus=None, boundary_anchors=None, edit_special_ids=()):
+                         *, source_focus=None, boundary_anchors=None, edit_special_ids=(), span_action_weight=0.):
         self._validate_guidance(input_ids, word_guidance)
         if 'deep' in depths:
             self._validate_boundary_anchors(input_ids, boundary_anchors)
@@ -592,7 +632,7 @@ class SixLayerRewriter(nn.Module):
             if self.config.span_boundary_pointer and depth == 'deep':
                 counts = (boundary_anchors >= 0).sum(1) - 1
                 loss = constrained_edit_loss(logits[:, :-1], tokens[:, :-1], expected, counts, self.config,
-                                             edit_special_ids, weights)
+                                             edit_special_ids, weights, action_weight=span_action_weight)
             else:
                 loss_fn = F.nll_loss if self.copy_head is not None and depth == 'deep' else F.cross_entropy
                 next_logits = logits[:, :-1].reshape(-1, logits.size(-1))
@@ -623,18 +663,19 @@ class SixLayerRewriter(nn.Module):
         """Train the full backbone to predict the next text token."""
         stages = {} if self.final_fusion is not None else None
         hidden = self._encode(self._embed_sequence(tokens, mask), mask, 0, len(self.layers), stage_features=stages)
-        _, logits = self._project(hidden, 'deep', stages)
+        logits = self._project_logits(self._project_features(hidden, 'deep', stages), 'deep')
         targets = tokens[:, 1:].masked_fill(~mask[:, 1:].bool(), -100)
         return F.cross_entropy(logits[:, :-1, :self.config.text_vocab_size].transpose(1, 2), targets)
 
     def sequence_losses(self, input_ids, attention_mask, labels, word_guidance=None, label_weights=None,
-                        edit_labels=None, edit_label_weights=None, boundary_anchors=None, edit_special_ids=()):
+                        edit_labels=None, edit_label_weights=None, boundary_anchors=None, edit_special_ids=(),
+                        span_action_weight=0.):
         """Compute the auxiliary sentence and final rewrite objectives."""
         if self.config.span_edits:
             return {depth: self(input_ids, attention_mask, labels, depth=depth, word_guidance=word_guidance,
                                 label_weights=label_weights, edit_labels=edit_labels,
                                 edit_label_weights=edit_label_weights, boundary_anchors=boundary_anchors,
-                                edit_special_ids=edit_special_ids).loss
+                                edit_special_ids=edit_special_ids, span_action_weight=span_action_weight).loss
                     for depth in self.sentence_depths}
         outputs = self._labeled_outputs(input_ids, attention_mask, labels, self.sentence_depths,
                                         word_guidance, label_weights)
@@ -642,7 +683,7 @@ class SixLayerRewriter(nn.Module):
 
     def forward(self, input_ids, attention_mask, labels=None, *, depth=None, word_guidance=None,
                 label_weights=None, edit_labels=None, edit_label_weights=None, boundary_anchors=None,
-                edit_special_ids=(), **kwargs):
+                edit_special_ids=(), span_action_weight=0., **kwargs):
         depth = self._resolve_depth(depth)
         if self.config.span_edits and depth == 'deep' and (labels is not None or edit_labels is not None):
             if edit_labels is None or label_weights is not None:
@@ -654,7 +695,8 @@ class SixLayerRewriter(nn.Module):
                                                             word_guidance=word_guidance,
                                                             boundary_anchors=boundary_anchors))
         return self._labeled_outputs(input_ids, attention_mask, labels, (depth,), word_guidance, label_weights,
-                                     boundary_anchors=boundary_anchors, edit_special_ids=edit_special_ids)[depth]
+                                     boundary_anchors=boundary_anchors, edit_special_ids=edit_special_ids,
+                                     span_action_weight=span_action_weight)[depth]
 
     def step(self, tokens, positions, segments, valid, states, *, depth=None, word_guidance=None, copy_scale=1.,
              focus=None, boundary_anchors=None, payload_ranges=None):
@@ -674,7 +716,7 @@ class SixLayerRewriter(nn.Module):
             hidden, state = layer.step(hidden, valid, state)
             self._record_stage_features(stage_features, hidden, index + 1)
             updated.append(state)
-        features, logits = self._project(hidden, depth, stage_features)
+        features = self._project_features(hidden, depth, stage_features)
         if use_copy:
             # The copy head uses its own prefix memory after the six layer states.
             bias = self._copy_bias(word_guidance)
@@ -686,12 +728,13 @@ class SixLayerRewriter(nn.Module):
                 memory = tuple(torch.cat((past, current), dim=1)
                                for past, current in zip(states[layer_count], memory, strict=True))
             keys, source_tokens, allowed, source_bias = memory
-            copy_mask = (span_payload_copy_mask(boundary_anchors, payload_ranges, keys.size(1))
-                         if payload_ranges is not None else None)
-            logits = self.copy_head(features[:, None], logits[:, None], keys, source_tokens, allowed[:, None],
-                                    source_bias if self.config.contextual_edits else None, copy_scale=copy_scale,
-                                    boundary_anchors=boundary_anchors, payload_copy_mask=copy_mask)[:, 0]
+            ranges = payload_ranges[:, None, :] if payload_ranges is not None else None
+            logits = self._copy_logits(features[:, None], keys, source_tokens, allowed[:, None],
+                                       source_bias if self.config.contextual_edits else None, copy_scale=copy_scale,
+                                       boundary_anchors=boundary_anchors, payload_ranges=ranges)[:, 0]
             updated.append(memory)
+        else:
+            logits = self._project_logits(features, depth)
         return logits, updated
 
     def validate_span_copy_scale(self, scale):
@@ -712,6 +755,7 @@ class SixLayerRewriter(nn.Module):
         self.validate_span_copy_scale(span_copy_scale)
         if span_local_copy and (replacement or not self.config.span_boundary_pointer):
             raise ValueError('span-local-copy requires a final rewrite with the span boundary pointer')
+        local_copy = span_local_copy or (self.config.span_conditioned_payload and not replacement)
         if self.final_fusion is not None and depth != 'deep' and not replacement:
             raise ValueError('This checkpoint generates only the fused final rewrite')
         self._validate_guidance(input_ids, word_guidance)
@@ -766,5 +810,5 @@ class SixLayerRewriter(nn.Module):
             logits, states = self.step(token, lengths + index + int(replacement), torch.ones_like(lengths),
                                         ~finished, states, depth=depth, copy_scale=span_copy_scale,
                                         boundary_anchors=boundary_anchors,
-                                        payload_ranges=decoder.payload_ranges() if span_local_copy else None)
+                                        payload_ranges=decoder.payload_ranges() if local_copy else None)
         return torch.stack(output, 1)

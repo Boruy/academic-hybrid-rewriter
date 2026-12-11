@@ -12,6 +12,8 @@ from .rewrite import generate_predictions
 from .six_layer import CHECKPOINT_DEPTHS, MIDDLE_BLOCKS, RECURRENT_BLOCKS, SixLayerConfig, SixLayerRewriter
 from .span_edits import edit_labels, span_boundary_anchors, span_payload_weights
 
+SPAN_ACTION_LOSS_WEIGHT = .25
+
 def read_rows(path): return [json.loads(s) for s in Path(path).read_text(encoding='utf8').splitlines() if s.strip()]
 
 def file_hash(path):
@@ -75,6 +77,8 @@ def _prepare_batch(rows, tokenizer, device, max_length, word_task=None, *, model
         if pointer:
             inputs['boundary_anchors'] = span_boundary_anchors(sources, x, model_config).to(device)
             inputs['edit_special_ids'] = tuple(tokenizer.all_special_ids)
+        if model_config.span_conditioned_payload and supervise_edits:
+            inputs['span_action_weight'] = SPAN_ACTION_LOSS_WEIGHT
         if span_payload_weight > 1.:
             inputs['edit_label_weights'] = span_payload_weights(inputs['edit_labels'], model_config, span_payload_weight)
     if edit_weight > 1.:
@@ -253,12 +257,15 @@ def run(args):
     if open_words:
         args.word_data = None
     span_mode = bool(args.span_edits) or (six_config.span_edits if parent else False)
-    pointer_mode = bool(args.span_boundary_pointer) or (six_config.span_boundary_pointer if parent else False)
+    conditioned_payload = args.span_conditioned_payload or (six_config.span_conditioned_payload if parent else False)
+    pointer_mode = (args.span_boundary_pointer or conditioned_payload
+                    or (six_config.span_boundary_pointer if parent else False))
     if pointer_mode and not (span_mode and (six_config.source_copy if parent else args.source_copy)):
         raise ValueError('span-boundary-pointer requires span edits and source copying')
     if args.span_payload_weight != 1. and not span_mode:
         raise ValueError('span-payload-weight requires span edits')
     upgrade_spans = parent is not None and span_mode and not six_config.span_edits
+    upgrade_payload = parent is not None and conditioned_payload and not six_config.span_conditioned_payload
     generation_budget = args.max_length + (2 if span_mode else 0)
     if span_mode:
         if depth != 'joint' or (parent and not six_config.fuse_stage_outputs):
@@ -305,12 +312,13 @@ def run(args):
             self_conditioned_guidance=args.word_guidance == 'self-conditioned', open_vocabulary_words=open_words,
             source_copy=bool(args.source_copy), contextual_edits=bool(args.contextual_edits), span_edits=span_mode,
             recurrent_block=args.recurrent_block or 'rnn', middle_block=args.middle_block or 'transformer',
-            span_boundary_pointer=pointer_mode)
+            span_boundary_pointer=pointer_mode, span_conditioned_payload=conditioned_payload)
     elif upgrade_spans:
         six_config = replace(six_config, span_edits=True, vocab_size=len(tokenizer) + six_config.max_positions // 2,
-                             span_boundary_pointer=pointer_mode)
-    elif pointer_mode and not six_config.span_boundary_pointer:
-        six_config = replace(six_config, span_boundary_pointer=True)
+                             span_boundary_pointer=pointer_mode, span_conditioned_payload=conditioned_payload)
+    elif upgrade_payload or pointer_mode != six_config.span_boundary_pointer:
+        six_config = replace(six_config, span_boundary_pointer=pointer_mode,
+                             span_conditioned_payload=conditioned_payload)
     if open_words and not isinstance(tokenizer.backend_tokenizer.decoder, decoders.ByteLevel):
         raise ValueError('Open-vocabulary words require a byte-level tokenizer')
     tokenizer.padding_side='right'; tokenizer.save_pretrained(out/'tokenizer')
@@ -320,6 +328,8 @@ def run(args):
         if upgrade_spans:
             boundaries = model.token_embedding.weight.detach()[six_config.text_vocab_size:]
             weights['token_embedding.weight'] = torch.cat((weights['token_embedding.weight'], boundaries))
+        if upgrade_payload:
+            weights['span_payload_projection.weight'] = model.span_payload_projection.weight.detach().clone()
         model.load_state_dict(weights, strict=True)
     if args.reject_truncation or span_mode:
         for split,rows in [('train',train),('validation',val)]:
@@ -351,6 +361,8 @@ def run(args):
         sentence = model.sequence_losses(**inputs)
         loss = sum(sentence.values()) / len(sentence)
         terms = {f'{name}_cross_entropy': value for name, value in sentence.items()}
+        if six_config.span_conditioned_payload:
+            terms['deep_loss'] = terms.pop('deep_cross_entropy')
         if open_words:
             replacement_loss = word_task.replacement_loss(words)
             if replacement_loss is not None:
@@ -456,8 +468,10 @@ def run(args):
             progress = (f"[train {step + 1}/{args.steps}] loss={loss_value:.4f} "
                         f"ma20={entry['train_loss_ma20']:.4f}")
             if six_config.fuse_stage_outputs:
+                p4_key, p4_label = (('deep_loss', 'p4_loss') if six_config.span_conditioned_payload
+                                    else ('deep_cross_entropy', 'p4_ce'))
                 progress += (f" p3_ce={entry['medium_cross_entropy']:.4f}"
-                             f" p4_ce={entry['deep_cross_entropy']:.4f}")
+                             f" {p4_label}={entry[p4_key]:.4f}")
                 if 'word_cross_entropy' in entry:
                     progress += f" word_ce={entry['word_cross_entropy']:.4f}"
                 if 'replacement_cross_entropy' in entry:
@@ -541,6 +555,9 @@ def run(args):
     if span_mode:
         result['span_payload_weight'] = args.span_payload_weight
         result['span_boundary_pointer'] = six_config.span_boundary_pointer
+        result['span_conditioned_payload'] = six_config.span_conditioned_payload
+    if six_config.span_conditioned_payload:
+        result['span_action_loss_weight'] = SPAN_ACTION_LOSS_WEIGHT
     if six_config.span_boundary_pointer:
         result['checkpoint_selection_metric'] = 'Fused final validation cross-entropy over legal continuations after BOS'
         result['cross_entropy_comparability'] = 'Compare P4 CE only within the same tokenizer and span loss protocol.'
@@ -597,6 +614,8 @@ def parser():
                    help='Train P4 to emit ordered whole-word edits. Compatible fused checkpoints can be adapted.')
     p.add_argument('--span-boundary-pointer', action='store_true',
                    help='Score P4 boundaries against source words, with loss over legal continuations after BOS')
+    p.add_argument('--span-conditioned-payload', action='store_true',
+                   help='Train P4 payloads with selected source context, local copying and edit-action supervision')
     p.add_argument('--d-model',type=int,default=192,help='Six-layer hidden width')
     p.add_argument('--attention-heads',type=int,default=4,help='Six-layer attention head count')
     p.add_argument('--ffn-dim',type=int,default=768,help='Six-layer Transformer feed-forward width')

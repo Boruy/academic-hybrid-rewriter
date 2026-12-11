@@ -39,11 +39,15 @@ def span_boundary_anchors(sources, encoding, config):
 
 def span_payload_copy_mask(anchors, ranges, width):
     """Find the source subwords inside each active half-open edit range."""
-    start, stop = ranges.unbind(1)
-    left, right = anchors.gather(1, (ranges - 1).clamp_min(0)).unbind(1)
+    if ranges.ndim == 2:
+        ranges = ranges[:, None, :]
+    start, stop = ranges.unbind(-1)
+    left = anchors.gather(1, (start - 1).clamp_min(0))
+    right = anchors.gather(1, (stop - 1).clamp_min(0))
     left = left.masked_fill(start == 0, 0)
     positions = torch.arange(width, device=anchors.device)
-    return ((start < stop)[:, None] & (positions > left[:, None]) & (positions <= right[:, None]))[:, None, :]
+    inside = (positions > left[..., None]) & (positions <= right[..., None])
+    return inside & (start < stop)[..., None]
 
 
 def encode_edit_program(source, reference, tokenizer, config, max_length):
@@ -160,9 +164,8 @@ def _allowed_edit_tokens(config, payload_ids, counts, minimum, await_stop, in_pa
     return torch.cat((allow_text, allow_range), dim=-1)
 
 
-def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(), weights=None):
-    """Normalize teacher-forced P4 predictions over legal continuations after BOS."""
-    selected = (targets != -100) & (targets != config.bos_token_id)
+def _prefix_edit_state(prefix, config):
+    # The latest boundary represents the proposed start while a stop is pending.
     is_boundary = prefix >= config.text_vocab_size
     boundary_count = is_boundary.cumsum(1)
     indices = torch.arange(prefix.size(1), device=prefix.device).expand_as(prefix)
@@ -172,17 +175,48 @@ def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(
     start = prefix.gather(1, previous) - config.text_vocab_size
     await_stop = boundary_count.remainder(2).bool()
     in_payload = (boundary_count > 0) & ~await_stop
+    return start, stop, await_stop, in_payload, is_boundary
+
+
+def span_program_payload_ranges(prefix, config):
+    """Return the active range after each teacher-forced prefix token."""
+    start, stop, _, in_payload, _ = _prefix_edit_state(prefix, config)
+    return torch.stack((start, stop), dim=-1).masked_fill(~in_payload[..., None], -1)
+
+
+def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(), weights=None, *, action_weight=0.):
+    """Normalize P4 over legal continuations and optionally supervise the edit decision."""
+    selected = (targets != -100) & (targets != config.bos_token_id)
+    start, stop, await_stop, in_payload, is_boundary = _prefix_edit_state(prefix, config)
     needs_payload = in_payload & is_boundary & (start == stop)
     minimum = torch.where(await_stop, stop, torch.maximum(stop, start + 1)).clamp_min(0)
     allowed = _allowed_edit_tokens(config, payload_vocabulary(config, special_ids, prefix.device),
                                    counts[:, None].expand_as(prefix)[selected], minimum[selected],
                                    await_stop[selected], in_payload[selected], needs_payload[selected])
     scores = logits[selected].masked_fill(~allowed, -torch.inf)
+    gold = targets[selected]
     if weights is None:
-        return F.cross_entropy(scores, targets[selected])
-    weights = weights[selected]
-    losses = F.cross_entropy(scores, targets[selected], reduction='none')
-    return (losses * weights).sum() / weights.sum()
+        loss = F.cross_entropy(scores, gold)
+    else:
+        weights = weights[selected]
+        losses = F.cross_entropy(scores, gold, reduction='none')
+        loss = (losses * weights).sum() / weights.sum()
+    if action_weight:
+        # An empty stop starts an insertion. EOS and another range can close a deletion.
+        vocab = torch.arange(config.vocab_size, device=prefix.device)
+        base = config.text_vocab_size
+        current_start = (stop[selected] + base)[:, None]
+        awaiting_stop = await_stop[selected][:, None]
+        is_insert_stop = awaiting_stop & (vocab == current_start)
+        gold_is_insert = awaiting_stop & (gold[:, None] == current_start)
+        same_boundary_action = (vocab >= base) & (is_insert_stop == gold_is_insert)
+        ends_program = vocab == config.eos_token_id
+        same_text_action = (vocab < base) & (ends_program == (gold == config.eos_token_id)[:, None])
+        same_action = torch.where((gold >= base)[:, None], same_boundary_action, same_text_action)
+        action_scores = scores.masked_fill(~same_action, -torch.inf)
+        action_loss = (scores.logsumexp(-1) - action_scores.logsumexp(-1)).mean()
+        loss = loss + action_weight * action_loss
+    return loss
 
 
 class EditProgramDecoder:
@@ -200,7 +234,7 @@ class EditProgramDecoder:
         self.needs_payload = torch.zeros_like(self.await_stop)
 
     def payload_ranges(self):
-        return torch.stack((self.start, self.stop), dim=1).masked_fill(~self.in_payload[:, None], 0)
+        return torch.stack((self.start, self.stop), dim=1).masked_fill(~self.in_payload[:, None], -1)
 
     def choose(self, logits, *, first, remaining):
         if first:

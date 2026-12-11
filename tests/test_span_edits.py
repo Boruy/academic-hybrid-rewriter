@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import math
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -23,12 +24,13 @@ from academic_rewriter.test import parser as evaluation_parser, run as evaluate_
 WORDS = [dict(source='We get access.', target='We gain access.', synthetic=True, split='train')]
 
 
-def config_for(tokenizer, *, span_edits=True, span_boundary_pointer=False):
+def config_for(tokenizer, *, span_edits=True, span_boundary_pointer=False, span_conditioned_payload=False):
     return SixLayerConfig(vocab_size=len(tokenizer) + (25 if span_edits else 0), d_model=16,
                           attention_heads=2, ffn_dim=32, dropout=0., max_positions=50,
                           depth='joint', prediction_stages=4, fuse_stage_outputs=True,
                           source_copy=True, contextual_edits=True, candidate_guidance=True,
                           span_edits=span_edits, span_boundary_pointer=span_boundary_pointer,
+                          span_conditioned_payload=span_conditioned_payload,
                           word_replacements=word_replacements(WORDS))
 
 
@@ -206,7 +208,7 @@ class SpanEditTests(unittest.TestCase):
 
         self.assertEqual(choose([4], [4], first=True), [1, 1])
         self.assertEqual(choose([4, base + 1], [base + 3, base]), [base + 1, base])
-        self.assertEqual(decoder.payload_ranges().tolist(), [[0, 0], [0, 0]])
+        self.assertEqual(decoder.payload_ranges().tolist(), [[-1, -1], [-1, -1]])
         self.assertEqual(choose([base, 2, base + 2], [2, base]), [base + 2, base])
         self.assertEqual(decoder.payload_ranges().tolist(), [[1, 2], [0, 0]])
         self.assertEqual(choose([3, base + 1, 4], [2, base, 5]), [4, 5])
@@ -222,6 +224,12 @@ class SpanEditTests(unittest.TestCase):
         logits = torch.zeros(1, prefix.size(1), config.vocab_size, requires_grad=True)
         loss = constrained_edit_loss(logits, prefix, targets, torch.tensor([2]), config, special_ids=[3])
         self.assertTrue(torch.isfinite(loss))
+        # Start-edit, insertion-stop, mandatory text, and end-program are distinct decisions.
+        action_loss = (math.log(4 / 3) + math.log(2) + math.log(6)) / 4
+        with torch.no_grad():
+            combined = constrained_edit_loss(logits, prefix, targets, torch.tensor([2]), config,
+                                             special_ids=[3], action_weight=.25)
+        torch.testing.assert_close(combined, loss.detach() + .25 * action_loss)
         loss.backward()
         self.assertEqual(logits.grad[0, 3].abs().sum().item(), 0.)  # Forced BOS.
         self.assertEqual(logits.grad[0, 6, 2:4].abs().sum().item(), 0.)  # EOS and UNK inside an empty insertion.
@@ -252,6 +260,45 @@ class SpanEditTests(unittest.TestCase):
             self.assertLess(full[0, 0, config.text_vocab_size].item(), -80.)
             self.assertGreater(full[0, anchors[0, 0], config.text_vocab_size].item(), -80.)
 
+    def test_span_conditioned_payload_matches_full_and_cached_decoding(self):
+        pairs = [dict(source='We use data.', target='We use the data.'),
+                 dict(source='We summarize findings.', target='We report the findings.')]
+        with tempfile.TemporaryDirectory() as directory:
+            tokenizer = build_subword_tokenizer(pairs, directory)
+        config = config_for(tokenizer, span_boundary_pointer=True, span_conditioned_payload=True)
+        model = SixLayerRewriter(config).eval()
+        with torch.no_grad():
+            model.span_payload_projection.weight.fill_(.1)
+            for pair in pairs:
+                with self.subTest(source=pair['source'], target=pair['target']):
+                    source = pair['source']
+                    inputs = tokenizer([source], return_offsets_mapping=True, return_tensors='pt')
+                    anchors = span_boundary_anchors([source], inputs, config)
+                    program = encode_edit_program(source, pair['target'], tokenizer, config, 24)
+                    source_width = inputs['input_ids'].size(1)
+                    tokens = torch.cat((inputs['input_ids'], torch.tensor([program])), dim=1)
+                    mask = torch.ones_like(tokens, dtype=torch.bool)
+                    segments = torch.zeros_like(tokens)
+                    segments[:, source_width:] = 1
+                    full = model.sequence_logits(tokens, mask, segments, boundary_anchors=anchors)
+                    counts = (anchors >= 0).sum(1) - 1
+                    decoder = EditProgramDecoder(config, counts, 'cpu', special_ids=tokenizer.all_special_ids)
+                    states = [None] * 6
+                    for index in range(tokens.size(1)):
+                        token = tokens[:, index]
+                        ranges = None
+                        if index >= source_width:
+                            forced = torch.full((1, config.vocab_size), -100.)
+                            forced[0, token.item()] = 100.
+                            chosen = decoder.choose(forced, first=index == source_width,
+                                                    remaining=tokens.size(1) - index)
+                            self.assertEqual(chosen.tolist(), token.tolist())
+                            ranges = decoder.payload_ranges()
+                        cached, states = model.step(token, torch.full_like(token, index), segments[:, index],
+                                                    mask[:, index], states, boundary_anchors=anchors,
+                                                    payload_ranges=ranges)
+                        torch.testing.assert_close(cached, full[:, index], atol=1e-5, rtol=1e-5)
+
     def test_adapt_a_fused_checkpoint_and_export_applied_edits(self):
         row = dict(id='sample', source='We use a corpus this kind.', target='We use a corpus of this kind.')
         with tempfile.TemporaryDirectory() as directory:
@@ -272,22 +319,24 @@ class SpanEditTests(unittest.TestCase):
                                         '--init-checkpoint', str(parent), '--span-edits', '--device', 'cpu',
                                         '--steps', '1', '--batch-size', '1', '--max-length', '24',
                                         '--checkpoint-selection', 'final', '--span-payload-weight', '2',
-                                        '--span-boundary-pointer'])
+                                        '--span-conditioned-payload'])
             with contextlib.redirect_stdout(io.StringIO()):
                 result = run(args)
                 metrics = evaluate_checkpoint(evaluation_parser().parse_args([
                     '--data', str(root), '--checkpoint', str(output), '--split', 'validation',
-                    '--device', 'cpu', '--max-new-tokens', '26', '--span-copy-scale', '.5', '--span-local-copy']))
+                    '--device', 'cpu', '--max-new-tokens', '26', '--span-copy-scale', '.5']))
             saved, _, _ = load_checkpoint(output, 'cpu')
             self.assertEqual(saved.config.text_vocab_size, len(tokenizer))
             self.assertEqual(saved.config.edit_position_count, 25)
             self.assertEqual(result['added_edit_boundary_embeddings'], 25)
             self.assertEqual(result['span_payload_weight'], 2.)
+            self.assertEqual(result['span_action_loss_weight'], .25)
             self.assertTrue(saved.config.span_boundary_pointer)
+            self.assertTrue(saved.config.span_conditioned_payload)
+            self.assertGreater(torch.count_nonzero(saved.span_payload_projection.weight).item(), 0)
             self.assertEqual(before, (parent/'weights.pt').read_bytes())
-            evaluated, = read_rows(output/'evaluation'/'validation-26-copy-scale-0.5-local-copy'/'predictions.jsonl')
-            single = rewrite_neural(row['source'], None, output, 'cpu', max_new_tokens=26, span_copy_scale=.5,
-                                    span_local_copy=True)
+            evaluated, = read_rows(output/'evaluation'/'validation-26-copy-scale-0.5'/'predictions.jsonl')
+            single = rewrite_neural(row['source'], None, output, 'cpu', max_new_tokens=26, span_copy_scale=.5)
             self.assertEqual(single['prediction'], row['source'] if single['fallback'] else evaluated['prediction'])
             self.assertEqual(single['edits'], [] if single['fallback'] else evaluated['edits'])
             self.assertEqual(single['prediction'], evaluated['guarded_prediction'])
@@ -300,5 +349,6 @@ class SpanEditTests(unittest.TestCase):
             self.assertIn('guarded_rewrite', metrics)
             self.assertEqual(metrics['span_copy_scale'], .5)
             self.assertTrue(metrics['span_local_copy'])
+            self.assertTrue(metrics['span_conditioned_payload'])
             self.assertEqual(sum(metrics['edit_status_counts'].values()), 1)
             self.assertNotIn('candidate', single)

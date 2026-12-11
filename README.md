@@ -41,9 +41,9 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 ## Train and test the latest model
 
-Fine-tune the source-conditioned boundary model on the v4 corpus and evaluate the selected checkpoint on the full TETRA test split. [Training command](docs/LexiFAR_Training.md#train-the-latest-model) · [Test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
+Fine-tune the span-conditioned P4 model on the v4 corpus and evaluate the selected checkpoint on the full TETRA test split. [Training command](docs/LexiFAR_Training.md#train-the-latest-model) · [Test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
 
-The evaluator writes these files under `runs/six_layer_joint_v9_v4_span_boundary_pointer/evaluation/test-194-local-copy/`.
+The evaluator writes these files under `runs/six_layer_joint_v9_v4_span_conditioned/evaluation/test-194/`.
 
 - `predictions.csv` aligns the source, human reference, raw prediction and guarded span rewrite. It uses UTF-8 with a BOM for Excel.
 - `predictions.jsonl` includes applied edits, token lengths, truncation, `fact_error` and `quality_error`.

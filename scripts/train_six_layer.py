@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_CONFIG = '.cache/academic-pairs-v4/experiment.json'
 OPEN_VOCABULARY_OUTPUT = 'runs/six_layer_joint_v9_v4_open_vocabulary'
 BOUNDARY_POINTER_OUTPUT = 'runs/six_layer_joint_v9_v4_span_boundary_pointer'
+SPAN_CONDITIONED_OUTPUT = 'runs/six_layer_joint_v9_v4_span_conditioned'
 
 
 def verify_corpus(config_path, config, data, manifest):
@@ -65,6 +66,8 @@ def main():
     parser.add_argument('--span-payload-weight', type=float, help='Override the training-only span replacement token weight')
     parser.add_argument('--span-boundary-pointer', action='store_true',
                         help='Train P4 to locate whole-word edit boundaries using source attention')
+    parser.add_argument('--span-conditioned-payload', action='store_true',
+                        help='Train P4 with source-span conditioning, local copying and edit-action supervision')
     parser.add_argument('--checkpoint-selection', choices=['final', 'best-validation'],
                         help='Override how the checkpoint is chosen')
     parser.add_argument('--early-stopping-patience', type=int,
@@ -107,10 +110,15 @@ def main():
         settings['word_guidance'] = args.word_guidance
     elif args.config is None and settings.get('depth', 'joint') == 'joint':
         settings['word_guidance'] = 'open-vocabulary'
+    if args.span_conditioned_payload:
+        settings['span_conditioned_payload'] = True
     if settings.get('word_guidance') == 'open-vocabulary':
         settings.pop('word_data', None)
         if args.output is None and config.get('corpus_format') == 'public-revisions-v4':
-            settings['output'] = BOUNDARY_POINTER_OUTPUT if args.span_boundary_pointer else OPEN_VOCABULARY_OUTPUT
+            if settings.get('span_conditioned_payload'):
+                settings['output'] = SPAN_CONDITIONED_OUTPUT
+            else:
+                settings['output'] = BOUNDARY_POINTER_OUTPUT if args.span_boundary_pointer else OPEN_VOCABULARY_OUTPUT
     if args.span_boundary_pointer:
         settings['span_boundary_pointer'] = True
     if args.word_loss_weight is not None:

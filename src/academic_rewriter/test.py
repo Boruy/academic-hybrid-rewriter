@@ -244,7 +244,8 @@ def run(args):
                    test_set_used=args.split=='test')
     if model.config.span_edits:
         metrics['span_copy_scale'] = args.span_copy_scale
-        metrics['span_local_copy'] = args.span_local_copy
+        metrics['span_local_copy'] = args.span_local_copy or model.config.span_conditioned_payload
+        metrics['span_conditioned_payload'] = model.config.span_conditioned_payload
         metrics['span_boundary_pointer'] = model.config.span_boundary_pointer
         metrics['span_loss_protocol'] = ('legal_continuations_after_bos' if model.config.span_boundary_pointer
                                          else 'full_vocabulary')
