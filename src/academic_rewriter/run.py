@@ -10,10 +10,18 @@ from .joint_words import checkpoint_word_task, edit_target_weights, word_replace
 from .lexical import read_lexical_training
 from .rewrite import generate_predictions
 from .six_layer import CHECKPOINT_DEPTHS, MIDDLE_BLOCKS, RECURRENT_BLOCKS, SixLayerConfig, SixLayerRewriter
-from .span_edits import (SPAN_COPY_CONTRAST_WEIGHT, edit_labels, span_boundary_anchors, span_copy_negatives,
+from .span_edits import (SPAN_COPY_CONTRAST_WEIGHT, edit_labels, exact_edit_metrics, span_boundary_anchors, span_copy_negatives,
                          span_payload_weights)
 
 SPAN_ACTION_LOSS_WEIGHT = .25
+
+
+def validation_rank(entry):
+    """Lower is better. Prefer lower CE for tied edit scores, then keep the earlier step."""
+    ce = entry['validation_cross_entropy']
+    if 'guarded_exact_edits' in entry:
+        return (-entry['guarded_exact_edits']['f05'], ce)
+    return (ce,)
 
 def read_rows(path): return [json.loads(s) for s in Path(path).read_text(encoding='utf8').splitlines() if s.strip()]
 
@@ -143,7 +151,7 @@ def pretrain_language_model(model, tokenizer, device, args, held_out):
 def run(args):
     if args.lr is None:
         args.lr = .001 if args.tiny else .0003
-    if args.steps < 1 or args.log_every < 1 or args.batch_size < 1 or args.lr <= 0:
+    if args.steps < 1 or args.log_every < 1 or args.batch_size < 1 or not math.isfinite(args.lr) or args.lr <= 0:
         raise ValueError('steps, log-every, batch-size and lr must be positive')
     if args.eval_every < 0 or args.lr_patience < 0 or not 0 < args.lr_drop_factor < 1:
         raise ValueError('eval-every and lr-patience must be nonnegative; lr-drop-factor must be between 0 and 1')
@@ -222,7 +230,7 @@ def run(args):
             raise ValueError(f'No saved validation checkpoint to initialize from: {parent}')
         metadata_file = 'result.json' if completed_parent else 'run_args.json'
         parent_meta=json.loads((parent/metadata_file).read_text(encoding='utf8'))
-        if not completed_parent and (parent_meta.get('checkpoint_selection') != 'best-validation'
+        if not completed_parent and (parent_meta.get('checkpoint_selection') not in ('best-validation', 'best-edit-f05')
                                      or not read_rows(parent/'validation_progress.jsonl')):
             raise ValueError(f'No saved validation checkpoint to initialize from: {parent}')
         if parent_meta['model']!='six_layer':
@@ -261,6 +269,10 @@ def run(args):
     if open_words:
         args.word_data = None
     span_mode = bool(args.span_edits) or (six_config.span_edits if parent else False)
+    select_edits = args.checkpoint_selection == 'best-edit-f05'
+    select_best = args.checkpoint_selection != 'final'
+    if select_edits and not span_mode:
+        raise ValueError('best-edit-f05 requires span edits')
     copy_contrast = args.span_copy_contrast or (six_config.span_copy_contrast if parent else False)
     conditioned_payload = (args.span_conditioned_payload or copy_contrast
                            or (six_config.span_conditioned_payload if parent else False))
@@ -394,31 +406,39 @@ def run(args):
         model.eval()
         return train_objective(fixed_rows, fixed_words)[0].item()
     @torch.no_grad()
-    def validation_losses():
+    def validation_losses(*, decode=False):
         model.eval()
+        triples = []
         numerators = dict.fromkeys(model.sentence_depths, 0.)
         denominators = dict.fromkeys(model.sentence_depths, 0)
         for i in range(0,len(val),args.batch_size):
-            b=batch(val[i:i+args.batch_size],tokenizer,device,args.max_length,word_task,model_config=six_config)
+            rows = val[i:i+args.batch_size]
+            b = batch(rows, tokenizer, device, args.max_length, word_task, model_config=six_config)
             for name, value in model.sequence_losses(**b).items():
                 tokens = target_token_count(b, name)
                 numerators[name] += value.item()*tokens
                 denominators[name] += tokens
-        return {name: value/denominators[name] for name, value in numerators.items()}
+            if decode:
+                sources = [row['source'] for row in rows]
+                outputs = generate_predictions(model, tokenizer, sources, b, generation_budget)
+                triples.extend((row['source'], row['target'], result['guarded_prediction'])
+                               for row, (result, _) in zip(rows, outputs, strict=True))
+        losses = {name: value/denominators[name] for name, value in numerators.items()}
+        return losses, exact_edit_metrics(triples) if decode else None
 
     def validation_score(by_depth):
         if six_config.fuse_stage_outputs:
             return by_depth['deep']
         return sum(by_depth.values()) / len(by_depth)
 
-    validation_history=[]; validation_seconds=0.; best_value=float('inf'); best_step=None; unimproved=0
+    validation_history=[]; validation_seconds=0.; best_entry=None; unimproved=0
     validation_path=out/'validation_progress.jsonl'
     validation_path.write_text('',encoding='utf8')
     def record_validation(step):
-        nonlocal validation_seconds,best_value,best_step,unimproved
+        nonlocal validation_seconds,best_entry,unimproved
         validation_start=time.perf_counter()
         print(f'[validation {step}/{args.steps}] Evaluating {len(val)} pairs', flush=True)
-        by_depth = validation_losses()
+        by_depth, edits = validation_losses(decode=select_edits)
         value = validation_score(by_depth)
         fixed_value=fixed_loss()
         if not math.isfinite(value): raise RuntimeError('Non-finite validation loss')
@@ -427,10 +447,14 @@ def run(args):
         after=optimizer.param_groups[0]['lr']
         entry={'step':step,'validation_cross_entropy':value,'fixed_train_batch_loss':fixed_value,'learning_rate':before,'next_learning_rate':after}
         entry['validation_cross_entropy_by_depth'] = by_depth
+        if edits is not None:
+            entry['guarded_exact_edits'] = edits
+            print(f"Guarded validation edit F0.5={edits['f05']:.4f} matched={edits['matched']} "
+                  f"missed={edits['missed']} extra={edits['extra']}", flush=True)
         validation_history.append(entry)
-        if value<best_value:
-            best_value=value; best_step=step; unimproved=0
-            if args.checkpoint_selection=='best-validation': torch.save(model.state_dict(),out/'weights.pt')
+        if best_entry is None or validation_rank(entry) < validation_rank(best_entry):
+            best_entry=entry; unimproved=0
+            if select_best: torch.save(model.state_dict(),out/'weights.pt')
         else: unimproved+=1
         with validation_path.open('a',encoding='utf8') as stream: stream.write(json.dumps(entry)+'\n')
         print(f'[validation {step}/{args.steps}] loss={value:.4f} fixed_train_loss={fixed_value:.4f} lr={before:.2e} next_lr={after:.2e}',flush=True)
@@ -441,7 +465,7 @@ def run(args):
     print(f'Initial fixed-batch loss: {initial:.4f}',flush=True)
     progress_path=out/'training_progress.jsonl'
     progress_path.write_text('',encoding='utf8')
-    if args.eval_every or args.checkpoint_selection=='best-validation': record_validation(0)
+    if args.eval_every or select_best: record_validation(0)
     order=[]; completed_epochs=0; examples_seen=0
     real_examples_seen = 0
     for step in range(args.steps):
@@ -490,7 +514,7 @@ def run(args):
             print(f'{progress} lr={learning_rate:.2e} elapsed={time.perf_counter() - start:.1f}s', flush=True)
         if args.eval_every and (step+1)%args.eval_every==0: record_validation(step+1)
         if args.early_stopping_patience and unimproved>=args.early_stopping_patience:
-            print(f'Early stopping after {step+1} updates; best validation step={best_step}',flush=True)
+            print(f"Early stopping after {step+1} updates; best validation step={best_entry['step']}",flush=True)
             break
     actual_steps=step+1
     if device.type=='cuda': torch.cuda.synchronize()
@@ -499,9 +523,13 @@ def run(args):
     final_validation = (validation_history[-1] if validation_history and validation_history[-1]['step']==actual_steps
                         else record_validation(actual_steps))
     final_vl = final_validation['validation_cross_entropy']
-    if args.checkpoint_selection=='best-validation':
+    best_step = best_entry['step']
+    best_value = min(entry['validation_cross_entropy'] for entry in validation_history)
+    if select_best:
         model.load_state_dict(torch.load(out/'weights.pt',map_location=device,weights_only=True)); final=fixed_loss()
-        selected_validation = validation_losses()
+        selected_validation, _ = validation_losses()
+        if best_step == 0:
+            print('Selected step 0. No optimizer updates are included in the selected weights.', flush=True)
     else: selected_validation = final_validation['validation_cross_entropy_by_depth']
     vl = validation_score(selected_validation)
     print(f'Validation cross-entropy: {vl:.4f}',flush=True)
@@ -511,7 +539,13 @@ def run(args):
     predictions = [dict(id=row['id'], source=row['source'], reference=row['target'], **prediction)
                    for row, (prediction, _) in zip(val[:2], generated, strict=True)]
     result={'model':'six_layer','seed':args.seed,'steps':args.steps,'train_pairs':len(train),'validation_pairs':len(val),'max_length':args.max_length,'batch_size':args.batch_size,'learning_rate':args.lr,'fixed_train_batch_loss_before':initial,'fixed_train_batch_loss_after':final,'validation_cross_entropy':vl,'seconds_training':elapsed,'peak_cuda_allocated_mib':torch.cuda.max_memory_allocated()/1024**2 if device.type=='cuda' else None,'parameters':sum(p.numel() for p in model.parameters()),'trainable_parameters':sum(p.numel() for p in model.parameters() if p.requires_grad),'train_truncated_sources':sum(len(tokenizer(r['source'])['input_ids'])>args.max_length for r in train),'train_truncated_targets':sum(len(tokenizer(r['target'])['input_ids'])>args.max_length for r in train),'device':str(device),'gpu':torch.cuda.get_device_name(device) if device.type=='cuda' else None,'torch':torch.__version__,'test_set_used':False,'args':vars(args)}
-    result.update(steps=actual_steps,requested_steps=args.steps,final_step_validation_cross_entropy=final_vl,checkpoint_selection=args.checkpoint_selection,selected_step=best_step if args.checkpoint_selection=='best-validation' else actual_steps,best_recorded_validation_cross_entropy=best_value,final_learning_rate=optimizer.param_groups[0]['lr'],lr_scheduler=args.lr_scheduler,seconds_validation=validation_seconds,sampling=args.sampling,examples_seen=examples_seen,dataset_equivalent_passes=examples_seen/len(train),optimizer_reinitialized=True,parent_checkpoint=str(parent) if parent else None,parent_weights_sha256=file_hash(parent/'weights.pt') if parent else None,data_sha256={split:file_hash(Path(args.data)/(split+'.jsonl')) for split in ['train','validation']})
+    result.update(steps=actual_steps,requested_steps=args.steps,final_step_validation_cross_entropy=final_vl,
+                  checkpoint_selection=args.checkpoint_selection,selected_step=best_step if select_best else actual_steps,
+                  best_recorded_validation_cross_entropy=best_value,final_learning_rate=optimizer.param_groups[0]['lr'],
+                  lr_scheduler=args.lr_scheduler,seconds_validation=validation_seconds,sampling=args.sampling,
+                  examples_seen=examples_seen,dataset_equivalent_passes=examples_seen/len(train),optimizer_reinitialized=True,
+                  parent_checkpoint=str(parent) if parent else None,parent_weights_sha256=file_hash(parent/'weights.pt') if parent else None,
+                  data_sha256={split:file_hash(Path(args.data)/(split+'.jsonl')) for split in ['train','validation']})
     result.update(initialization=('local checkpoint: '+str(parent)) if parent else 'random six-layer model; training-only tokenizer',
         backend='reference',layer_layout=list(model.layer_layout),sequence_layers=6,
         recurrent_block=six_config.recurrent_block, middle_block=six_config.middle_block,
@@ -574,6 +608,9 @@ def run(args):
     if six_config.span_boundary_pointer:
         result['checkpoint_selection_metric'] = 'Fused final validation cross-entropy over legal continuations after BOS'
         result['cross_entropy_comparability'] = 'Compare P4 CE only within the same tokenizer and span loss protocol.'
+    if select_edits:
+        result['checkpoint_selection_metric'] = 'Guarded validation exact edit F0.5, then lower P4 cross-entropy'
+        result['selected_guarded_exact_edits'] = best_entry['guarded_exact_edits']
     torch.save(model.state_dict(),out/'weights.pt')
     for name, data in [('training_log.json', log), ('validation_log.json', validation_history),
                        ('validation_examples.json', predictions)]:
@@ -641,7 +678,9 @@ def parser():
     p.add_argument('--lr-patience',type=int,default=1,help='Number of unimproved validation checks tolerated before reducing LR')
     p.add_argument('--min-lr',type=float,default=1e-6)
     p.add_argument('--init-checkpoint',help='Initialize matching model, tokenizer and config from local weights; start a new optimizer')
-    p.add_argument('--checkpoint-selection',choices=['final','best-validation'],default='best-validation',help='Best validation includes step 0, so a harmful continuation can select unchanged parent weights')
+    p.add_argument('--checkpoint-selection', choices=['final', 'best-validation', 'best-edit-f05'],
+                   default='best-validation', help='Select the final step, lowest validation CE or highest guarded '
+                   'validation exact edit F0.5. Both validation modes include step 0.')
     p.add_argument('--early-stopping-patience',type=int,default=0,help='Stop after this many unimproved validation checks; 0 disables')
     p.add_argument('--sampling', choices=['random-batches', 'shuffle-epochs', 'balanced'],
                    default='shuffle-epochs', help='Balanced batches use half real pairs, rounded up')

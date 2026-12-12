@@ -16,7 +16,7 @@ _NUMBER_WORDS = frozenset(
     'eighty ninety hundred thousand million billion trillion dozen'.split()
 )
 _WORDS = re.compile(r'\w+')
-_IDENTIFIERS = re.compile(r'\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*\b')
+_IDENTIFIERS = re.compile(r'\b(?:[A-Za-z][A-Za-z0-9]*|\d+-?[A-Za-z][A-Za-z0-9]*)(?:-[A-Za-z0-9]+)*\b\+*')
 _NEGATION = re.compile(r"\b(?:not|cannot|never|no|neither|nor|without)\b|n['’]t\b")
 _NEGATED_TERM = re.compile(r'\bnon(?!etheless\b)(?:[\s‐‑-]+)?([a-z]{3,})\b')
 _SURNAME = r"[A-Z][^\W\d_]*(?:[-'’][^\W\d_]+)*"
@@ -82,7 +82,8 @@ def span_fact_error(source, candidate):
         return 'changed_citation'
     source_terms, candidate_terms = _IDENTIFIERS.findall(source), _IDENTIFIERS.findall(candidate)
     protected = {term.casefold() for term in source_terms + candidate_terms
-                 if sum(char.isupper() for char in term) >= 2 or any(char.isdigit() for char in term)}
+                 if term.endswith('+') or sum(char.isupper() for char in term) >= 2
+                 or any(char.isdigit() for char in term)}
     original = Counter(term.casefold() for term in source_terms)
     revised = Counter(term.casefold() for term in candidate_terms)
     if any(original[term] != revised[term] for term in protected):
@@ -148,13 +149,14 @@ def load_checkpoint(checkpoint, device):
 
 
 def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, depth=None, span_copy_scale=1.,
-                         span_local_copy=False):
+                         span_local_copy=False, span_aggregate_start=False):
     from .span_edits import apply_edit_program, word_units
 
     edit_mode = model.config.span_edits
     span_args = {}
     if edit_mode:
         span_args.update(edit_unit_counts=[len(word_units(source)) for source in sources],
+                         span_aggregate_start=span_aggregate_start,
                          edit_special_ids=tokenizer.all_special_ids, boundary_anchors=inputs.get('boundary_anchors'))
     sequences = model.generate(input_ids=inputs['input_ids'], attention_mask=inputs['attention_mask'],
                                max_new_tokens=max_new_tokens, depth=depth, word_guidance=inputs.get('word_guidance'),

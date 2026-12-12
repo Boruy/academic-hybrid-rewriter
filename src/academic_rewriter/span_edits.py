@@ -19,6 +19,29 @@ def word_units(text):
     return _WORD_UNITS.findall(text)
 
 
+def exact_edit_metrics(triples):
+    """Micro-average exact (start, stop, payload) matches within each sentence."""
+    def changes(original, text):
+        revised = word_units(text)
+        alignment = SequenceMatcher(None, original, revised, autojunk=False)
+        return {(start, stop, ''.join(revised[first:last]))
+                for kind, start, stop, first, last in alignment.get_opcodes() if kind != 'equal'}
+
+    matched = missed = extra = 0
+    for source, reference, prediction in triples:
+        original = word_units(source)
+        gold = changes(original, reference)
+        proposed = changes(original, prediction)
+        matched += len(gold & proposed)
+        missed += len(gold - proposed)
+        extra += len(proposed - gold)
+    denominator = 5 * matched + missed + 4 * extra
+    return dict(matched=matched, missed=missed, extra=extra,
+                precision=matched / (matched + extra) if matched + extra else None,
+                recall=matched / (matched + missed) if matched + missed else None,
+                f05=5 * matched / denominator if denominator else 0.)
+
+
 def span_boundary_anchors(sources, encoding, config):
     """Map each boundary to the last subword on its right, or to source EOS."""
     offsets = encoding['offset_mapping'].tolist()

@@ -10,6 +10,33 @@ from academic_rewriter.run import parser, run
 
 
 class TrainingControlsTests(unittest.TestCase):
+    def test_select_by_guarded_edit_score_and_restore_selected_weights(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root/'run'
+            row = dict(id='sample', source='We get results.', target='We obtain results.')
+            for split in ('train', 'validation'):
+                (root/(split+'.jsonl')).write_text(json.dumps(row)+'\n', encoding='utf8')
+            args = parser().parse_args(['--tiny', '--device', 'cpu', '--data', str(root), '--output', str(output),
+                                       '--span-edits', '--span-copy-contrast', '--steps', '2', '--batch-size', '1',
+                                       '--max-length', '24', '--eval-every', '1', '--checkpoint-selection',
+                                       'best-edit-f05'])
+            def predictions(text):
+                return [(dict(prediction=row['target'], guarded_prediction=text), [])]
+
+            outputs = [predictions(row[key]) for key in ('source', 'target', 'source', 'target')]
+            with contextlib.redirect_stdout(io.StringIO()), patch(
+                    'academic_rewriter.run.generate_predictions', side_effect=outputs):
+                result = run(args)
+            history = json.loads((output/'validation_log.json').read_text(encoding='utf8'))
+            self.assertEqual([item['guarded_exact_edits']['f05'] for item in history], [0., 1., 0.])
+            self.assertEqual(result['selected_step'], 1)
+            self.assertEqual(result['selected_guarded_exact_edits'], history[1]['guarded_exact_edits'])
+            self.assertAlmostEqual(result['validation_cross_entropy'], history[1]['validation_cross_entropy'])
+            self.assertEqual(result['best_recorded_validation_cross_entropy'],
+                             min(item['validation_cross_entropy'] for item in history))
+            self.assertFalse(result['test_set_used'])
+
     def test_interrupted_overwrite_clears_old_checkpoint_completion(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

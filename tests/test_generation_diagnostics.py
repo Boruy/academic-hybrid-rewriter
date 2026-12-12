@@ -33,6 +33,9 @@ class GenerationDiagnosticsTests(unittest.TestCase):
         self.assertEqual(evaluation_output_path(args), Path('example/evaluation/test-48'))
         args.no_word_guidance = True
         self.assertEqual(evaluation_output_path(args), Path('example/evaluation/test-48-no-word-guidance'))
+        args.span_aggregate_start = True
+        self.assertEqual(evaluation_output_path(args),
+                         Path('example/evaluation/test-48-no-word-guidance-aggregate-start'))
         args.output = 'custom/results'
         self.assertEqual(evaluation_output_path(args), Path('custom/results'))
 

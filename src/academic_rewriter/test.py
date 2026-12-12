@@ -14,7 +14,7 @@ from .lexical import evaluate_lexical, read_lexical_evaluation
 from .rewrite import generate_predictions, load_checkpoint
 from .run import batch, file_hash, read_rows, target_token_count
 from .six_layer import NEURAL_DEPTHS, WORD_LAYERS
-from .span_edits import word_units
+from .span_edits import exact_edit_metrics, word_units
 
 
 def parser():
@@ -31,6 +31,8 @@ def parser():
     p.add_argument('--span-copy-scale', type=float, default=1., help='Scale the learned span payload copy gate from 0 to 1')
     p.add_argument('--span-local-copy', action='store_true',
                    help='Let P4 copy payload tokens only from the selected source range')
+    p.add_argument('--span-aggregate-start', action='store_true',
+                   help='Reproduce the previous summed-boundary opening decision for comparison')
     p.add_argument('--device', help='Default: cuda when available, otherwise cpu')
     return p
 
@@ -43,6 +45,8 @@ def evaluation_output_path(args):
         folder += f'-copy-scale-{args.span_copy_scale:g}'
     if args.span_local_copy:
         folder += '-local-copy'
+    if args.span_aggregate_start:
+        folder += '-aggregate-start'
     return Path(args.output) if args.output else Path(args.checkpoint)/'evaluation'/folder
 
 
@@ -81,6 +85,7 @@ def sentence_metrics(predictions, depth, cross_entropy):
             missed += len(reference - predicted)
             extra += len(predicted - reference)
         metrics.update(
+            exact_edits=exact_edit_metrics((r['source'], r['reference'], r['prediction']) for r in predictions),
             edit_status_counts=dict(Counter(row['edit_status'] for row in predictions)),
             edit_operation_counts=dict(
                 insert=sum(not edit['source'] for edit in edits),
@@ -101,6 +106,8 @@ def sentence_metrics(predictions, depth, cross_entropy):
         )
     if predictions and all('guarded_prediction' in row for row in predictions):
         metrics['guarded_rewrite'] = evaluate([dict(row, prediction=row['guarded_prediction']) for row in predictions])
+        metrics['guarded_rewrite']['exact_edits'] = exact_edit_metrics(
+            (r['source'], r['reference'], r['guarded_prediction']) for r in predictions)
         metrics['fallback_counts'] = dict(Counter(row['fallback'] for row in predictions if row['fallback']))
     return metrics
 
@@ -127,6 +134,8 @@ def run(args):
     device = torch.device(args.device or ('cuda' if torch.cuda.is_available() else 'cpu'))
     model, tokenizer, meta = load_checkpoint(root, device)
     model.validate_span_copy_scale(args.span_copy_scale)
+    if args.span_aggregate_start and not model.config.span_edits:
+        raise ValueError('span-aggregate-start requires a span editing checkpoint')
     if args.span_local_copy and not model.config.span_boundary_pointer:
         raise ValueError('span-local-copy requires a span boundary pointer checkpoint')
     if model.config.span_edits and args.max_new_tokens < 2:
@@ -173,7 +182,8 @@ def run(args):
             for depth in depths:
                 generated[depth] = generate_predictions(model, tokenizer, sources, inputs, args.max_new_tokens,
                                                         depth=depth, span_copy_scale=args.span_copy_scale,
-                                                        span_local_copy=args.span_local_copy)
+                                                        span_local_copy=args.span_local_copy,
+                                                        span_aggregate_start=args.span_aggregate_start)
             shallow = word_task.rewrite_many(sources) if compare_depths else None
             for j, row in enumerate(chosen):
                 base = dict(id=row['id'], source=row['source'], reference=row['target'])
@@ -244,6 +254,10 @@ def run(args):
                    test_set_used=args.split=='test')
     if model.config.span_edits:
         metrics['span_copy_scale'] = args.span_copy_scale
+        metrics['span_aggregate_start'] = args.span_aggregate_start
+        metrics['selected_step'] = meta.get('selected_step')
+        metrics['checkpoint_selection'] = meta.get('checkpoint_selection')
+        metrics['weights_sha256'] = file_hash(root/'weights.pt')
         metrics['span_local_copy'] = args.span_local_copy or model.config.span_conditioned_payload
         metrics['span_conditioned_payload'] = model.config.span_conditioned_payload
         metrics['span_copy_contrast'] = model.config.span_copy_contrast

@@ -63,6 +63,8 @@ def main():
     parser.add_argument('--pretrain-steps', type=int, help='Language-model updates before fine-tuning')
     parser.add_argument('--log-every', type=int, help='Print progress every N updates')
     parser.add_argument('--steps', type=int, help='Override the optimizer update budget')
+    parser.add_argument('--lr', type=float, help='Override the initial learning rate')
+    parser.add_argument('--eval-every', type=int, help='Validation interval in optimizer updates')
     parser.add_argument('--seed', type=int, help='Override the training and sampling seed')
     parser.add_argument('--span-payload-weight', type=float, help='Override the training-only span replacement token weight')
     parser.add_argument('--span-boundary-pointer', action='store_true',
@@ -71,7 +73,7 @@ def main():
                         help='Train P4 with source-span conditioning, local copying and edit-action supervision')
     parser.add_argument('--span-copy-contrast', action='store_true',
                         help='Train P4 with an opening action loss and exact-copy negatives')
-    parser.add_argument('--checkpoint-selection', choices=['final', 'best-validation'],
+    parser.add_argument('--checkpoint-selection', choices=['final', 'best-validation', 'best-edit-f05'],
                         help='Override how the checkpoint is chosen')
     parser.add_argument('--early-stopping-patience', type=int,
                         help='Stop after this many unimproved validation checks (0 disables stopping)')
@@ -81,6 +83,10 @@ def main():
         parser.error('--log-every must be positive')
     if args.steps is not None and args.steps < 1:
         parser.error('--steps must be positive')
+    if args.lr is not None and (not math.isfinite(args.lr) or args.lr <= 0):
+        parser.error('--lr must be positive and finite')
+    if args.eval_every is not None and args.eval_every < 0:
+        parser.error('--eval-every must be nonnegative')
     if args.span_payload_weight is not None and (not math.isfinite(args.span_payload_weight) or args.span_payload_weight < 1.):
         parser.error('--span-payload-weight must be finite and at least 1')
     if args.early_stopping_patience is not None and args.early_stopping_patience < 0:
@@ -140,6 +146,10 @@ def main():
         settings['log_every'] = args.log_every
     if args.steps is not None:
         settings['steps'] = args.steps
+    if args.lr is not None:
+        settings['lr'] = args.lr
+    if args.eval_every is not None:
+        settings['eval_every'] = args.eval_every
     if args.seed is not None:
         settings['seed'] = args.seed
     if args.span_payload_weight is not None:

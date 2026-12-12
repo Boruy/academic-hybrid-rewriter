@@ -41,9 +41,9 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 ## Train and test the latest model
 
-Fine-tune P4 with copy contrast on the v4 corpus and evaluate the selected checkpoint on the full TETRA test split. [Training command](docs/LexiFAR_Training.md#train-the-latest-model) · [Test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
+Compare opening rules on the existing weights, then fine-tune with copy contrast and select by guarded exact edit F0.5 on validation. [Regression and decoding checks](docs/LexiFAR_Training.md#check-the-existing-weights-first) · [Training command](docs/LexiFAR_Training.md#train-the-latest-model) · [Test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
 
-The evaluator writes these files under `runs/six_layer_joint_v9_v4_span_copy_contrast/evaluation/test-194/`.
+The evaluator writes these files under `runs/six_layer_joint_v9_v4_span_edit_f05/evaluation/test-194/`.
 
 - `predictions.csv` aligns the source, human reference, raw prediction and guarded span rewrite. It uses UTF-8 with a BOM for Excel.
 - `predictions.jsonl` includes applied edits, exact-copy ranges, token lengths, truncation, `fact_error` and `quality_error`.

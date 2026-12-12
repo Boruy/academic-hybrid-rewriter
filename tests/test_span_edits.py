@@ -13,10 +13,10 @@ from academic_rewriter.joint_words import word_replacements
 from academic_rewriter.lexical import LexicalEdit
 from academic_rewriter.rewrite import (generate_predictions, load_checkpoint, rewrite_neural, span_fact_error,
                                        span_quality_error)
-from academic_rewriter.run import build_subword_tokenizer, parser, read_rows, run
+from academic_rewriter.run import build_subword_tokenizer, parser, read_rows, run, validation_rank
 from academic_rewriter.six_layer import SixLayerConfig, SixLayerRewriter, SourceCopyHead
 from academic_rewriter.span_edits import (EditProgramDecoder, _CLOSE_COPIED_SPAN, apply_edit_program,
-                                          constrained_edit_loss, edit_labels, encode_edit_program,
+                                          constrained_edit_loss, edit_labels, encode_edit_program, exact_edit_metrics,
                                           span_boundary_anchors, span_copy_negatives, span_payload_copy_mask,
                                           span_payload_weights)
 from academic_rewriter.test import parser as evaluation_parser, run as evaluate_checkpoint, sentence_metrics
@@ -36,6 +36,39 @@ def config_for(tokenizer, *, span_edits=True, span_boundary_pointer=False, span_
 
 
 class SpanEditTests(unittest.TestCase):
+    def test_exact_edits_score_payload_and_location_per_sentence(self):
+        source = 'We get results.'
+        target = 'We obtain results.'
+        triples = [(source, target, 'We report results.'), (source, target, target),
+                   ('We test.', 'We also test.', 'We also test.'),
+                   ('We also test.', 'We test.', 'We test.')]
+        scores = exact_edit_metrics(triples)
+        self.assertEqual(scores, dict(matched=3, missed=1, extra=1, precision=.75, recall=.75, f05=.75))
+        self.assertEqual(exact_edit_metrics([(source, target, source)])['f05'], 0.)
+        self.assertEqual(exact_edit_metrics([(source, source, source)])['f05'], 0.)
+        self.assertAlmostEqual(exact_edit_metrics([(source, target, target), (source, source, target)])['f05'],
+                               5 / 9)
+
+    def test_guarded_and_raw_edit_metrics_are_separate(self):
+        row = dict(source='We get results.', reference='We obtain results.', prediction='We obtain results.',
+                   guarded_prediction='We get results.', fallback='example', edit_status='edited',
+                   edits=[dict(source='get', target='obtain')], generation_limit_reached=False,
+                   input_truncated=False, target_truncated=False)
+        scores = sentence_metrics([row], 'deep', 1.)
+        self.assertEqual(scores['exact_edits']['f05'], 1.)
+        self.assertEqual(scores['guarded_rewrite']['exact_edits']['f05'], 0.)
+
+    def test_validation_rank_prefers_edits_then_ce_and_keeps_step_zero_eligible(self):
+        def entry(step, ce, f05):
+            return dict(step=step, validation_cross_entropy=ce, guarded_exact_edits=dict(f05=f05))
+
+        initial = entry(0, 2., .1)
+        better = entry(100, 3., .2)
+        self.assertIs(min([initial, better, entry(200, 4., .2)], key=validation_rank), better)
+        self.assertIs(min([initial, entry(100, 2., .1)], key=validation_rank), initial)
+        self.assertLess(validation_rank(dict(validation_cross_entropy=2.)),
+                        validation_rank(dict(validation_cross_entropy=3.)))
+
     def test_payload_weight_preserves_control_and_padding_weights(self):
         config = SixLayerConfig(vocab_size=13, d_model=16, max_positions=10, depth='joint',
                                 prediction_stages=4, fuse_stage_outputs=True, span_edits=True,
@@ -130,6 +163,9 @@ class SpanEditTests(unittest.TestCase):
             ('This approach is upto 12 times faster than the baseline.',
              'This approach is up to 12 optimal for the baseline.', 'changed_numeric_comparison'),
             ('Bio-T5 extracts the annotations.', 'The model extracts the annotations.', 'changed_technical_identifier'),
+            ('Under 30 words.', 'Under 30-energy words.', 'changed_technical_identifier'),
+            ('Use QUEST++ here.', 'Use QUEST+ here.', 'changed_technical_identifier'),
+            ('We use C++.', 'We employ C++.', None),
             ('We use the image features.', 'We use the VQA image features.', 'changed_technical_identifier'),
             ('We cite Chen et al. (2009).', 'We cite Li et al. (2009).', 'changed_citation'),
             ('We use a non projective parse.', 'We use a projective parse.', 'changed_negated_term'),
@@ -249,6 +285,8 @@ class SpanEditTests(unittest.TestCase):
         logits[:, config.eos_token_id] = 0.
         logits[0, base:base + 3] = -.5
         logits[1, base:base + 3] = -2.
+        self.assertEqual(decoder.choose(logits, first=False, remaining=10).tolist(),
+                         [config.eos_token_id, config.eos_token_id])
         self.assertEqual(decoder.choose(logits, first=False, remaining=10, aggregate_start=True).tolist(),
                          [base, config.eos_token_id])
 
@@ -421,5 +459,8 @@ class SpanEditTests(unittest.TestCase):
             self.assertTrue(metrics['span_local_copy'])
             self.assertTrue(metrics['span_conditioned_payload'])
             self.assertTrue(metrics['span_copy_contrast'])
+            self.assertFalse(metrics['span_aggregate_start'])
+            self.assertEqual(metrics['selected_step'], 1)
+            self.assertEqual(len(metrics['weights_sha256']), 64)
             self.assertEqual(sum(metrics['edit_status_counts'].values()), 1)
             self.assertNotIn('candidate', single)
