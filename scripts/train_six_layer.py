@@ -13,6 +13,7 @@ OPEN_VOCABULARY_OUTPUT = 'runs/six_layer_joint_v9_v4_open_vocabulary'
 BOUNDARY_POINTER_OUTPUT = 'runs/six_layer_joint_v9_v4_span_boundary_pointer'
 SPAN_CONDITIONED_OUTPUT = 'runs/six_layer_joint_v9_v4_span_conditioned'
 SPAN_COPY_CONTRAST_OUTPUT = 'runs/six_layer_joint_v9_v4_span_copy_contrast'
+SPAN_LOCALIZATION_OUTPUT = 'runs/six_layer_joint_v9_v4_span_localization'
 
 
 def verify_corpus(config_path, config, data, manifest):
@@ -73,6 +74,8 @@ def main():
                         help='Train P4 with source-span conditioning, local copying and edit-action supervision')
     parser.add_argument('--span-copy-contrast', action='store_true',
                         help='Train P4 with an opening action loss and exact-copy negatives')
+    parser.add_argument('--span-localization', action='store_true',
+                        help='Train P4 with local boundary features and an exact opening target')
     parser.add_argument('--checkpoint-selection', choices=['final', 'best-validation', 'best-edit-f05'],
                         help='Override how the checkpoint is chosen')
     parser.add_argument('--early-stopping-patience', type=int,
@@ -123,10 +126,14 @@ def main():
         settings['span_conditioned_payload'] = True
     if args.span_copy_contrast:
         settings['span_copy_contrast'] = True
+    if args.span_localization:
+        settings['span_localization'] = True
     if settings.get('word_guidance') == 'open-vocabulary':
         settings.pop('word_data', None)
         if args.output is None and config.get('corpus_format') == 'public-revisions-v4':
-            if settings.get('span_copy_contrast'):
+            if settings.get('span_localization'):
+                settings['output'] = SPAN_LOCALIZATION_OUTPUT
+            elif settings.get('span_copy_contrast'):
                 settings['output'] = SPAN_COPY_CONTRAST_OUTPUT
             elif settings.get('span_conditioned_payload'):
                 settings['output'] = SPAN_CONDITIONED_OUTPUT

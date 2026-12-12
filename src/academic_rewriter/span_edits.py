@@ -27,16 +27,19 @@ def exact_edit_metrics(triples):
         return {(start, stop, ''.join(revised[first:last]))
                 for kind, start, stop, first, last in alignment.get_opcodes() if kind != 'equal'}
 
-    matched = missed = extra = 0
+    matched_starts = matched_ranges = matched = missed = extra = 0
     for source, reference, prediction in triples:
         original = word_units(source)
         gold = changes(original, reference)
         proposed = changes(original, prediction)
+        matched_starts += len({e[0] for e in gold} & {e[0] for e in proposed})
+        matched_ranges += len({e[:2] for e in gold} & {e[:2] for e in proposed})
         matched += len(gold & proposed)
         missed += len(gold - proposed)
         extra += len(proposed - gold)
     denominator = 5 * matched + missed + 4 * extra
-    return dict(matched=matched, missed=missed, extra=extra,
+    return dict(matched_starts=matched_starts, matched_ranges=matched_ranges,
+                matched=matched, missed=missed, extra=extra,
                 precision=matched / (matched + extra) if matched + extra else None,
                 recall=matched / (matched + missed) if matched + missed else None,
                 f05=5 * matched / denominator if denominator else 0.)
@@ -282,7 +285,13 @@ def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(
         action_loss = action_losses.mean()
         if copy_negatives is not None:
             opening = prefix[selected] == config.bos_token_id
-            opening_loss = action_losses.masked_fill(~opening, 0.).sum() / opening.sum().clamp_min(1)
+            # A grouped opening is indifferent to which start wins. Supervise the
+            # actual first boundary (or EOS on unchanged examples) in localization mode.
+            if config.span_localization:
+                opening_loss = F.cross_entropy(scores[opening], gold[opening], reduction='sum')
+            else:
+                opening_loss = action_losses.masked_fill(~opening, 0.).sum()
+            opening_loss = opening_loss / opening.sum().clamp_min(1)
             action_loss = action_loss + opening_loss
         loss = loss + action_weight * action_loss
     if copy_negatives is not None:

@@ -1,4 +1,5 @@
 import contextlib
+from dataclasses import replace
 import io
 import json
 import math
@@ -43,7 +44,11 @@ class SpanEditTests(unittest.TestCase):
                    ('We test.', 'We also test.', 'We also test.'),
                    ('We also test.', 'We test.', 'We test.')]
         scores = exact_edit_metrics(triples)
-        self.assertEqual(scores, dict(matched=3, missed=1, extra=1, precision=.75, recall=.75, f05=.75))
+        self.assertEqual(scores, dict(matched_starts=4, matched_ranges=4, matched=3, missed=1, extra=1,
+                                      precision=.75, recall=.75, f05=.75))
+        wrong_stop = exact_edit_metrics([('We get results.', 'We obtain results.', 'We obtain data.')])
+        self.assertEqual((wrong_stop['matched_starts'], wrong_stop['matched_ranges'], wrong_stop['matched']),
+                         (1, 0, 0))
         self.assertEqual(exact_edit_metrics([(source, target, source)])['f05'], 0.)
         self.assertEqual(exact_edit_metrics([(source, source, source)])['f05'], 0.)
         self.assertAlmostEqual(exact_edit_metrics([(source, target, target), (source, source, target)])['f05'],
@@ -290,6 +295,78 @@ class SpanEditTests(unittest.TestCase):
         self.assertEqual(decoder.choose(logits, first=False, remaining=10, aggregate_start=True).tolist(),
                          [base, config.eos_token_id])
 
+    def test_localization_extra_loss_distinguishes_starts_but_keeps_retain_target(self):
+        config = replace(config_for(range(8), span_boundary_pointer=True, span_conditioned_payload=True),
+                         span_copy_contrast=True)
+        prefix = torch.tensor([[config.bos_token_id]])
+        scores = torch.zeros(1, 1, config.vocab_size)
+        counts = torch.tensor([2])
+        def loss(target, localization):
+            return constrained_edit_loss(scores, prefix, torch.tensor([[target]]), counts,
+                                         replace(config, span_localization=localization),
+                                         action_weight=.25, copy_negatives=torch.full_like(prefix, -100))
+
+        # Three equally likely starts. Localizing one costs an extra log(3).
+        base = config.text_vocab_size
+        torch.testing.assert_close(loss(base, True), loss(base, False) + .25 * math.log(3))
+        torch.testing.assert_close(loss(config.eos_token_id, True), loss(config.eos_token_id, False))
+
+    def test_start_residual_is_source_only_centered_and_excludes_stop_decisions(self):
+        config = replace(config_for(range(8), span_boundary_pointer=True, span_conditioned_payload=True),
+                         span_copy_contrast=True, span_localization=True)
+        model = SixLayerRewriter(config).eval()
+        base = config.text_vocab_size
+        anchors = torch.full((1, config.edit_position_count), -1)
+        anchors[0, :3] = torch.tensor([1, 2, 3])
+        tokens = torch.tensor([[1, 4, 5, 2, 1, base, base + 1, 6, 2]])
+        mask = torch.ones_like(tokens)
+        segments = torch.zeros_like(tokens)
+        segments[:, 4:] = 1
+        with torch.no_grad():
+            initial = model.sequence_logits(tokens, mask, segments, boundary_anchors=anchors)
+            parent = SixLayerRewriter(replace(config, span_localization=False)).eval()
+            parent.load_state_dict({name: param for name, param in model.state_dict().items()
+                                    if not name.startswith('span_start_head.')})
+            torch.testing.assert_close(initial, parent.sequence_logits(tokens, mask, segments,
+                                                                      boundary_anchors=anchors))
+            model.span_start_head[-1].weight.fill_(.5)
+            revised = model.sequence_logits(tokens, mask, segments, boundary_anchors=anchors)
+            torch.testing.assert_close(initial[:, :4], revised[:, :4])
+            torch.testing.assert_close(initial[:, 5], revised[:, 5])
+            self.assertFalse(torch.allclose(initial[:, 4], revised[:, 4]))
+            keys = torch.randn(1, 9, config.d_model)
+            scores = model._span_start_scores(keys, anchors)
+            torch.testing.assert_close(scores, model._span_start_scores(keys[:, :4], anchors))
+            self.assertLess(scores.sum().abs().item(), 1e-5)
+            self.assertEqual(torch.count_nonzero(scores[:, 3:]).item(), 0)
+
+    def test_source_prefill_can_skip_logits_for_mixed_length_batches(self):
+        config = replace(config_for(range(8), span_boundary_pointer=True, span_conditioned_payload=True),
+                         span_copy_contrast=True, span_localization=True)
+        model = SixLayerRewriter(config).eval()
+        source = torch.tensor([[1, 4, 5, 2], [1, 6, 2, 0]])
+        anchors = torch.full((2, config.edit_position_count), -1)
+        anchors[:, :3] = torch.tensor([[1, 2, 3], [1, 2, -1]])
+        mask = source.ne(0)
+        with torch.no_grad():
+            model.span_start_head[-1].weight.fill_(.2)
+            states = [None] * 6
+            for index in range(source.size(1)):
+                token = source[:, index]
+                logits, states = model.step(token, torch.full_like(token, index), torch.zeros_like(token),
+                                            mask[:, index], states, cache_only=True)
+                self.assertIsNone(logits)
+            bos = torch.ones(2, dtype=torch.long)
+            cached, _ = model.step(bos, mask.sum(1), bos, bos.bool(), states, boundary_anchors=anchors,
+                                   payload_ranges=torch.full((2, 2), -1))
+            for row, length in enumerate(mask.sum(1).tolist()):
+                tokens = torch.cat((source[row, :length], bos[:1]))[None]
+                segments = torch.zeros_like(tokens)
+                segments[:, -1] = 1
+                full = model.sequence_logits(tokens, torch.ones_like(tokens), segments,
+                                             boundary_anchors=anchors[row:row + 1])
+                torch.testing.assert_close(cached[row], full[0, -1], atol=1e-5, rtol=1e-5)
+
     def test_copy_negatives_mark_source_divergence_only_on_real_edits(self):
         class CharacterTokenizer:
             all_special_ids = (0, 1, 2, 3)
@@ -363,14 +440,22 @@ class SpanEditTests(unittest.TestCase):
             self.assertGreater(full[0, anchors[0, 0], config.text_vocab_size].item(), -80.)
 
     def test_span_conditioned_payload_matches_full_and_cached_decoding(self):
+        for localized in (False, True):
+            with self.subTest(localized=localized):
+                self._check_cached_payload(localized)
+
+    def _check_cached_payload(self, localized):
         pairs = [dict(source='We use data.', target='We use the data.'),
                  dict(source='We summarize findings.', target='We report the findings.')]
         with tempfile.TemporaryDirectory() as directory:
             tokenizer = build_subword_tokenizer(pairs, directory)
         config = config_for(tokenizer, span_boundary_pointer=True, span_conditioned_payload=True)
+        config = replace(config, span_copy_contrast=localized, span_localization=localized)
         model = SixLayerRewriter(config).eval()
         with torch.no_grad():
             model.span_payload_projection.weight.fill_(.1)
+            if localized:
+                model.span_start_head[-1].weight.fill_(.1)
             for pair in pairs:
                 with self.subTest(source=pair['source'], target=pair['target']):
                     source = pair['source']
@@ -424,7 +509,7 @@ class SpanEditTests(unittest.TestCase):
                                         '--init-checkpoint', str(parent), '--span-edits', '--device', 'cpu',
                                         '--steps', '1', '--batch-size', '2', '--max-length', '24',
                                         '--checkpoint-selection', 'final', '--span-payload-weight', '2',
-                                        '--span-copy-contrast'])
+                                        '--span-localization'])
             with contextlib.redirect_stdout(io.StringIO()):
                 result = run(args)
                 metrics = evaluate_checkpoint(evaluation_parser().parse_args([
@@ -441,6 +526,9 @@ class SpanEditTests(unittest.TestCase):
             self.assertTrue(saved.config.span_boundary_pointer)
             self.assertTrue(saved.config.span_conditioned_payload)
             self.assertTrue(saved.config.span_copy_contrast)
+            self.assertTrue(saved.config.span_localization)
+            self.assertEqual(result['span_opening_target'], 'exact-start-or-eos')
+            self.assertGreater(torch.count_nonzero(saved.span_start_head[-1].weight).item(), 0)
             self.assertGreater(torch.count_nonzero(saved.span_payload_projection.weight).item(), 0)
             self.assertEqual(before, (parent/'weights.pt').read_bytes())
             evaluated, = read_rows(output/'evaluation'/'validation-26-copy-scale-0.5'/'predictions.jsonl')
@@ -459,6 +547,7 @@ class SpanEditTests(unittest.TestCase):
             self.assertTrue(metrics['span_local_copy'])
             self.assertTrue(metrics['span_conditioned_payload'])
             self.assertTrue(metrics['span_copy_contrast'])
+            self.assertTrue(metrics['span_localization'])
             self.assertFalse(metrics['span_aggregate_start'])
             self.assertEqual(metrics['selected_step'], 1)
             self.assertEqual(len(metrics['weights_sha256']), 64)

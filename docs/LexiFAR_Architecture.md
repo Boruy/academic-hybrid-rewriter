@@ -23,6 +23,8 @@ flowchart LR
     RNN --> Fusion["P4 feature fusion"]
     Transformer --> Fusion
     Mamba --> Fusion
+    Fusion --> Starts["Local edit start scores"]
+    Starts --> Program
     Fusion --> Program["Whole-word edit program"]
 ```
 
@@ -56,7 +58,15 @@ The reference edit program supplies an auxiliary action target. The loss sums pr
 
 The reference program identifies each nonempty source range that needs a change. Copy-contrast training penalizes the first token that would diverge from the reference to reproduce the source range. When the source range is a prefix of the intended replacement, the penalty applies to ending the record at that prefix. Shared tokens remain valid up to the divergence. The copy-contrast loss has weight 0.5, and the opening action receives an additional per-sentence weight of 0.25. The existing AESW retain examples supervise EOS at the opening decision.
 
-By default, a specific legal start must beat EOS to open an edit, including for existing copy-contrast checkpoints. The training loss still groups starts. Evaluation with `--span-aggregate-start` restores the previous summed probability decision, which can open an edit even when every individual start is weaker than EOS.
+By default, a specific legal start must beat EOS to open an edit, including for existing copy-contrast checkpoints. Evaluation with `--span-aggregate-start` restores the previous summed probability decision, which can open an edit even when every individual start is weaker than EOS.
+
+### Localizing the edit start
+
+`--span-localization` enables copy contrast and adds a small scoring head to P4. For each source boundary the head concatenates the previous, current and following source keys from the fused copy head. The current anchor represents the word on the right of the boundary. BOS supplies the left context at the beginning and EOS fills missing right context at the end. Layer normalization, a 576-to-48 linear projection, GELU and a bias-free scalar projection add 28,896 parameters at width 192. The scalar projection starts at zero. The six sequence blocks stay unchanged.
+
+The head subtracts the mean score over valid source boundaries. These offsets adjust the boundary log probabilities after the copy mixture whenever the decoder can open a record. The adjustment preserves the relative odds of payload tokens and leaves stop selection unchanged. The decoder caches the offsets once the source has been read. Source processing skips unused vocabulary predictions when the target starts with a forced BOS.
+
+The main P4 objective still trains every legal continuation. The grouped action term retains weight 0.25. In localization mode the additional 0.25 opening term uses cross-entropy for the precise first boundary or EOS. Earlier copy-contrast runs used a grouped edit-or-retain target for this extra term. The copy penalty retains weight 0.5.
 
 With `--checkpoint-selection best-edit-f05`, validation decodes the source, applies the same guards as inference and aligns the returned sentence and the reference separately to the source. Each match requires the same whole-word range and replacement string in the same sentence. Counts are summed across sentences. F0.5 equals `5 × matched / (5 × matched + missed + 4 × extra)`, with zero for an empty denominator. Ties favor lower unweighted P4 validation cross-entropy, then the earlier step. The original `best-validation` option still ranks by loss alone.
 

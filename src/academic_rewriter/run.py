@@ -273,7 +273,9 @@ def run(args):
     select_best = args.checkpoint_selection != 'final'
     if select_edits and not span_mode:
         raise ValueError('best-edit-f05 requires span edits')
-    copy_contrast = args.span_copy_contrast or (six_config.span_copy_contrast if parent else False)
+    localization = args.span_localization or (six_config.span_localization if parent else False)
+    upgrade_localization = parent is not None and localization and not six_config.span_localization
+    copy_contrast = localization or args.span_copy_contrast or (six_config.span_copy_contrast if parent else False)
     conditioned_payload = (args.span_conditioned_payload or copy_contrast
                            or (six_config.span_conditioned_payload if parent else False))
     pointer_mode = (args.span_boundary_pointer or conditioned_payload
@@ -340,6 +342,8 @@ def run(args):
           or copy_contrast != six_config.span_copy_contrast):
         six_config = replace(six_config, span_boundary_pointer=pointer_mode,
                              span_conditioned_payload=conditioned_payload, span_copy_contrast=copy_contrast)
+    if localization and not six_config.span_localization:
+        six_config = replace(six_config, span_localization=True)
     if open_words and not isinstance(tokenizer.backend_tokenizer.decoder, decoders.ByteLevel):
         raise ValueError('Open-vocabulary words require a byte-level tokenizer')
     tokenizer.padding_side='right'; tokenizer.save_pretrained(out/'tokenizer')
@@ -351,6 +355,9 @@ def run(args):
             weights['token_embedding.weight'] = torch.cat((weights['token_embedding.weight'], boundaries))
         if upgrade_payload:
             weights['span_payload_projection.weight'] = model.span_payload_projection.weight.detach().clone()
+        if upgrade_localization:
+            for name, value in model.span_start_head.state_dict().items():
+                weights['span_start_head.' + name] = value
         model.load_state_dict(weights, strict=True)
     if args.reject_truncation or span_mode:
         for split,rows in [('train',train),('validation',val)]:
@@ -449,7 +456,8 @@ def run(args):
         entry['validation_cross_entropy_by_depth'] = by_depth
         if edits is not None:
             entry['guarded_exact_edits'] = edits
-            print(f"Guarded validation edit F0.5={edits['f05']:.4f} matched={edits['matched']} "
+            print(f"Guarded validation edit F0.5={edits['f05']:.4f} starts={edits['matched_starts']} "
+                  f"ranges={edits['matched_ranges']} matched={edits['matched']} "
                   f"missed={edits['missed']} extra={edits['extra']}", flush=True)
         validation_history.append(entry)
         if best_entry is None or validation_rank(entry) < validation_rank(best_entry):
@@ -600,9 +608,11 @@ def run(args):
         result['span_boundary_pointer'] = six_config.span_boundary_pointer
         result['span_conditioned_payload'] = six_config.span_conditioned_payload
         result['span_copy_contrast'] = six_config.span_copy_contrast
+        result['span_localization'] = six_config.span_localization
     if six_config.span_conditioned_payload:
         result['span_action_loss_weight'] = SPAN_ACTION_LOSS_WEIGHT
     if six_config.span_copy_contrast:
+        result['span_opening_target'] = 'exact-start-or-eos' if localization else 'edit-or-retain'
         result['span_opening_loss_weight'] = SPAN_ACTION_LOSS_WEIGHT
         result['span_copy_contrast_weight'] = SPAN_COPY_CONTRAST_WEIGHT
     if six_config.span_boundary_pointer:
@@ -668,6 +678,8 @@ def parser():
                    help='Train P4 payloads with selected source context, local copying and edit-action supervision')
     p.add_argument('--span-copy-contrast', action='store_true',
                    help='Train P4 to distinguish required span edits from exact source copies')
+    p.add_argument('--span-localization', action='store_true',
+                   help='Add local start scoring and exact first-boundary supervision to copy contrast')
     p.add_argument('--d-model',type=int,default=192,help='Six-layer hidden width')
     p.add_argument('--attention-heads',type=int,default=4,help='Six-layer attention head count')
     p.add_argument('--ffn-dim',type=int,default=768,help='Six-layer Transformer feed-forward width')

@@ -65,6 +65,7 @@ class SixLayerConfig:
     span_boundary_pointer: bool = False
     span_conditioned_payload: bool = False
     span_copy_contrast: bool = False
+    span_localization: bool = False
 
     def __post_init__(self):
         if self.recurrent_block not in RECURRENT_BLOCKS:
@@ -93,6 +94,8 @@ class SixLayerConfig:
             raise ValueError('Span-conditioned payloads require the span boundary pointer')
         if self.span_copy_contrast and not self.span_conditioned_payload:
             raise ValueError('Span copy contrast requires span-conditioned payloads')
+        if self.span_localization and not self.span_copy_contrast:
+            raise ValueError('Span localization requires span copy contrast')
         if self.contextual_edits and not self.source_copy:
             raise ValueError('Contextual edit guidance requires source copying')
         if self.candidate_guidance and (self.prediction_stages != 4 or not self.replacement_labels):
@@ -366,6 +369,14 @@ class SixLayerRewriter(nn.Module):
                                         if config.span_conditioned_payload else None)
         if self.span_payload_projection is not None:
             nn.init.zeros_(self.span_payload_projection.weight)
+        self.span_start_head = None
+        if config.span_localization:
+            width = max(1, config.d_model // 4)
+            self.span_start_head = nn.Sequential(
+                nn.LayerNorm(3 * config.d_model), nn.Linear(3 * config.d_model, width),
+                nn.GELU(), nn.Linear(width, 1, bias=False))
+            # Upgraded checkpoints initially produce the parent's boundary scores.
+            nn.init.zeros_(self.span_start_head[-1].weight)
 
     def _resolve_depth(self, depth):
         depth = self.sentence_depths[-1] if depth is None else depth
@@ -404,15 +415,29 @@ class SixLayerRewriter(nn.Module):
     def _span_payload_bias(self, keys, anchors, ranges, allowed):
         start, stop = ranges.unbind(-1)
         left = anchors.gather(1, (start - 1).clamp_min(0)).masked_fill(start <= 0, 0)
-        right = anchors.gather(1, stop.clamp_min(0))
+        right = anchors.gather(1, stop.clamp_min(0)).masked_fill(stop < 0, 0)
         rows = torch.arange(keys.size(0), device=keys.device)[:, None]
         span = (allowed.to(keys.dtype) @ keys) / allowed.sum(-1, keepdim=True).clamp_min(1)
         context = torch.cat((keys[rows, left], span, keys[rows, right]), dim=-1)
         bias = self.span_payload_projection(context)
         return bias.masked_fill((start < 0)[..., None], 0.)
 
+    def _span_start_scores(self, keys, anchors):
+        """Score source boundaries once, using the previous, current and following anchors."""
+        valid = anchors >= 0
+        rows = torch.arange(keys.size(0), device=keys.device)[:, None]
+        # Fill the suffix with source EOS, never a target or batch padding key.
+        eos = anchors.amax(1, keepdim=True)
+        indices = torch.where(valid, anchors, eos).clamp(0, keys.size(1) - 1)
+        current = keys[rows, indices]
+        left = torch.cat((keys[:, :1], current[:, :-1]), dim=1)
+        right = torch.cat((current[:, 1:], current[:, -1:]), dim=1)
+        scores = self.span_start_head(torch.cat((left, current, right), dim=-1)).squeeze(-1)
+        mean = scores.masked_fill(~valid, 0.).sum(1, keepdim=True) / valid.sum(1, keepdim=True).clamp_min(1)
+        return (scores - mean).masked_fill(~valid, 0.)
+
     def _copy_logits(self, features, keys, tokens, allowed, source_bias, *, copy_scale=1.,
-                     boundary_anchors=None, query_positions=None, payload_ranges=None):
+                     boundary_anchors=None, query_positions=None, payload_ranges=None, start_scores=None):
         copy_mask = payload_bias = None
         if payload_ranges is not None:
             copy_mask = span_payload_copy_mask(boundary_anchors, payload_ranges, keys.size(1))
@@ -420,9 +445,21 @@ class SixLayerRewriter(nn.Module):
                 payload_bias = self._span_payload_bias(keys, boundary_anchors, payload_ranges, copy_mask & allowed)
                 copy_mask = copy_mask | (payload_ranges[..., :1] < 0)
         logits = self._project_logits(features, 'deep', payload_bias)
-        return self.copy_head(features, logits, keys, tokens, allowed, source_bias,
-                              copy_scale=copy_scale, boundary_anchors=boundary_anchors,
-                              query_positions=query_positions, payload_copy_mask=copy_mask)
+        mixed = self.copy_head(features, logits, keys, tokens, allowed, source_bias,
+                               copy_scale=copy_scale, boundary_anchors=boundary_anchors,
+                               query_positions=query_positions, payload_copy_mask=copy_mask)
+        if start_scores is None:
+            return mixed
+        # Apply the residual after mixing so it cannot change the odds between
+        # two payload tokens. Only target BOS and completed ranges can open edits.
+        opening = tokens[:, -features.size(1):] == self.config.bos_token_id
+        active = opening | (payload_ranges[..., 0] >= 0)
+        if query_positions is not None:
+            active &= query_positions[None, :] > boundary_anchors.amax(1, keepdim=True)
+        base = self.config.text_vocab_size
+        boundaries = mixed[..., base:] + start_scores[:, None, :]
+        adjusted = F.log_softmax(torch.cat((mixed[..., :base], boundaries), dim=-1), dim=-1)
+        return torch.where(active[..., None], adjusted, mixed)
 
     def _sequence_projection(self, hidden, depth, stage_features, tokens, mask, segments, word_guidance,
                              boundary_anchors=None):
@@ -434,10 +471,13 @@ class SixLayerRewriter(nn.Module):
         causal = positions[:, None] >= positions
         ranges = (span_program_payload_ranges(tokens, self.config)
                   if self.span_payload_projection is not None else None)
-        return self._copy_logits(features, self.copy_head.key(features), tokens,
+        keys = self.copy_head.key(features)
+        start_scores = (self._span_start_scores(keys, boundary_anchors)
+                        if self.span_start_head is not None else None)
+        return self._copy_logits(features, keys, tokens,
                                  source[:, None, :] & causal, self._copy_bias(word_guidance),
                                  boundary_anchors=boundary_anchors, query_positions=positions,
-                                 payload_ranges=ranges)
+                                 payload_ranges=ranges, start_scores=start_scores)
 
     def _prediction_features(self, hidden, layer):
         if self.mid_predictions is None:
@@ -713,7 +753,7 @@ class SixLayerRewriter(nn.Module):
                                      copy_negatives=edit_copy_negatives if depth == 'deep' else None)[depth]
 
     def step(self, tokens, positions, segments, valid, states, *, depth=None, word_guidance=None, copy_scale=1.,
-             focus=None, boundary_anchors=None, payload_ranges=None):
+             focus=None, boundary_anchors=None, payload_ranges=None, cache_only=False):
         depth = self._resolve_depth(depth)
         hidden = self.token_embedding(tokens) + self.position_embedding(positions) + self.segment_embedding(segments)
         if focus is not None:
@@ -730,6 +770,8 @@ class SixLayerRewriter(nn.Module):
             hidden, state = layer.step(hidden, valid, state)
             self._record_stage_features(stage_features, hidden, index + 1)
             updated.append(state)
+        if cache_only and not use_copy:
+            return None, updated
         features = self._project_features(hidden, depth, stage_features)
         if use_copy:
             # The copy head uses its own prefix memory after the six layer states.
@@ -741,12 +783,21 @@ class SixLayerRewriter(nn.Module):
             if len(states) > layer_count:
                 memory = tuple(torch.cat((past, current), dim=1)
                                for past, current in zip(states[layer_count], memory, strict=True))
+            updated.append(memory)
+            if cache_only:
+                return None, updated
             keys, source_tokens, allowed, source_bias = memory
             ranges = payload_ranges[:, None, :] if payload_ranges is not None else None
+            start_scores = None
+            if self.span_start_head is not None and ranges is not None:
+                # The decoder supplies ranges from target BOS onward, after the full source.
+                start_scores = (states[layer_count + 1] if len(states) > layer_count + 1
+                                else self._span_start_scores(keys, boundary_anchors))
+                updated.append(start_scores)
             logits = self._copy_logits(features[:, None], keys, source_tokens, allowed[:, None],
                                        source_bias if self.config.contextual_edits else None, copy_scale=copy_scale,
-                                       boundary_anchors=boundary_anchors, payload_ranges=ranges)[:, 0]
-            updated.append(memory)
+                                       boundary_anchors=boundary_anchors, payload_ranges=ranges,
+                                       start_scores=start_scores)[:, 0]
         else:
             logits = self._project_logits(features, depth)
         return logits, updated
@@ -796,13 +847,17 @@ class SixLayerRewriter(nn.Module):
         vocab_size = self.config.text_vocab_size if replacement else self.config.vocab_size
         logits = self.token_embedding.weight.new_zeros(input_ids.size(0), vocab_size)
         positions = mask.long().cumsum(1) - 1
+        # Span and focused replacement decoding both prime the target with BOS.
+        # Their source-side vocabulary distributions are never consumed.
+        cache_only = decoder is not None or replacement
         for index in range(input_ids.size(1)):
             guide = word_guidance[:, index] if word_guidance is not None else None
             next_logits, states = self.step(input_ids[:, index], positions[:, index].clamp_min(0),
                                             torch.zeros_like(lengths), mask[:, index], states,
-                                            depth=depth, word_guidance=guide,
+                                            depth=depth, word_guidance=guide, cache_only=cache_only,
                                             focus=None if source_focus is None else source_focus[:, index])
-            logits = torch.where(mask[:, index, None], next_logits, logits)
+            if not cache_only:
+                logits = torch.where(mask[:, index, None], next_logits, logits)
         finished = torch.zeros_like(lengths, dtype=torch.bool)
         # Match the evaluator's start-token convention; this first token is excluded from counts.
         output = [torch.full_like(lengths, self.config.bos_token_id)]

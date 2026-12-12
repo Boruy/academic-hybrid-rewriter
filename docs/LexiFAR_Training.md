@@ -26,18 +26,18 @@ Compare `test-194-best-start` and `test-194-aggregate-start` by ID. The latter r
 
 ## Train the latest model
 
-Start from the completed span-conditioned checkpoint. This v4 trial uses seed 42, a lower learning rate of 0.00003 and 2,000 updates. Every 100 updates and at step 0, decode the 93 validation sentences and rank by guarded exact edit F0.5. Lower P4 validation CE breaks ties. Check `selected_step` and `selected_guarded_exact_edits` in `result.json`. If step 0 wins, the selected weights contain no updates from this run.
+The [localization trial](LexiFAR_Architecture.md#localizing-the-edit-start) uses the same completed span-conditioned parent, seed 42, learning rate 0.00003 and 2,000 updates as the `span_edit_f05` control. It adds a start scorer and exact opening supervision. The new output directory keeps the control intact. Every 100 updates and at step 0, decode all 93 validation sentences. Rank by guarded exact edit F0.5 and break ties with lower P4 validation CE. Check `selected_step` and `selected_guarded_exact_edits` in `result.json`. A step 0 selection contains no optimizer updates.
 
 ```powershell
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
     $parent = 'runs/six_layer_joint_v9_v4_span_conditioned'
-    $checkpoint = 'runs/six_layer_joint_v9_v4_span_edit_f05'
+    $checkpoint = 'runs/six_layer_joint_v9_v4_span_localization'
     if (-not (Test-Path -LiteralPath "$parent/result.json" -PathType Leaf)) {
         throw 'The completed span-conditioned initialization checkpoint is required.'
     }
-    & $python scripts/train_six_layer.py --init-checkpoint $parent --span-copy-contrast `
+    & $python scripts/train_six_layer.py --init-checkpoint $parent --span-localization `
         --checkpoint-selection best-edit-f05 --lr 0.00003 --eval-every 100 --output $checkpoint --log-every 50
     if ($LASTEXITCODE -ne 0) { throw 'Training failed. See the output above.' }
 }
@@ -45,15 +45,17 @@ Start from the completed span-conditioned checkpoint. This v4 trial uses seed 42
 
 ## Test the selected checkpoint
 
-Evaluate all 460 TETRA test sentences. The evaluator writes `predictions.csv`, `predictions.jsonl` and `metrics.json` to the new checkpoint's `evaluation/test-194/` directory. Compare `exact_edits` and `guarded_rewrite.exact_edits` against the fixed-weight best-start run. Check `matched`, `missed`, `extra` and `f05`, then inspect changes by ID. A single reference can miss valid alternatives.
+Evaluate all 460 TETRA test sentences. The evaluator writes `predictions.csv`, `predictions.jsonl` and `metrics.json` under `evaluation/test-194/`. To evaluate the earlier control, change only the checkpoint to `runs/six_layer_joint_v9_v4_span_edit_f05` after that run completes. Use a fresh `--output` path if previous results should be kept.
+
+Compare `exact_edits` and `guarded_rewrite.exact_edits` between runs. The nested counts `matched_starts`, `matched_ranges` and `matched` require the same start, both boundaries and the entire edit respectively. They come from realigning rendered text, so a copied span adds no edit. Check `missed`, `extra` and `f05` alongside these counts. A single reference can miss valid alternatives.
 
 ```powershell
 & {
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
-    $checkpoint = 'runs/six_layer_joint_v9_v4_span_edit_f05'
+    $checkpoint = 'runs/six_layer_joint_v9_v4_span_localization'
     if (-not (Test-Path -LiteralPath "$checkpoint/result.json" -PathType Leaf)) {
-        throw 'Complete copy-contrast fine-tuning before testing.'
+        throw 'Complete the selected run before testing.'
     }
     & $python -m academic_rewriter.test --checkpoint $checkpoint --data '.cache/academic-pairs-v4' `
         --split test --limit 0 --batch-size 8 --max-new-tokens 194 --span-copy-scale 1.0
