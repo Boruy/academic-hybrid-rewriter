@@ -812,8 +812,14 @@ class SixLayerRewriter(nn.Module):
     def generate(self, input_ids, attention_mask, max_new_tokens=128, num_beams=1,
                  do_sample=False, early_stopping=False, *, depth=None, word_guidance=None,
                  edit_unit_counts=None, span_copy_scale=1., source_focus=None, boundary_anchors=None,
-                 edit_special_ids=(), span_local_copy=False, span_aggregate_start=False, **kwargs):
+                 edit_special_ids=(), span_local_copy=False, span_aggregate_start=False, span_start_rank=None, **kwargs):
         replacement = source_focus is not None
+        if span_start_rank is not None:
+            if replacement or not self.config.span_edits or span_aggregate_start:
+                raise ValueError('Ranked starts require sentence-level span editing without aggregate opening')
+            if span_start_rank.shape != (input_ids.size(0),) or not (
+                    (span_start_rank >= 0) & (span_start_rank < self.config.edit_position_count)).all():
+                raise ValueError('Expected one supported start rank per source')
         if span_aggregate_start and (replacement or not self.config.span_edits):
             raise ValueError('Aggregate opening requires sentence-level span editing')
         if replacement:
@@ -873,7 +879,8 @@ class SixLayerRewriter(nn.Module):
                 token = logits.argmax(-1)
             else:
                 token = decoder.choose(logits, first=index == 0, remaining=max_new_tokens - index,
-                                       aggregate_start=span_aggregate_start and index == 1)
+                                       aggregate_start=span_aggregate_start and index == 1,
+                                       start_rank=span_start_rank if index == 1 else None)
             token = token.masked_fill(finished, self.config.pad_token_id)
             output.append(token)
             finished = finished | (token == self.config.eos_token_id)

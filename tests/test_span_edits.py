@@ -12,8 +12,8 @@ import torch
 
 from academic_rewriter.joint_words import word_replacements
 from academic_rewriter.lexical import LexicalEdit
-from academic_rewriter.rewrite import (generate_predictions, load_checkpoint, rewrite_neural, span_fact_error,
-                                       span_quality_error)
+from academic_rewriter.rewrite import (generate_predictions, load_checkpoint, resolve_span_retry, rewrite_neural,
+                                       span_fact_error, span_quality_error)
 from academic_rewriter.run import build_subword_tokenizer, parser, read_rows, run, validation_rank
 from academic_rewriter.six_layer import SixLayerConfig, SixLayerRewriter, SourceCopyHead
 from academic_rewriter.span_edits import (EditProgramDecoder, _CLOSE_COPIED_SPAN, apply_edit_program,
@@ -37,6 +37,83 @@ def config_for(tokenizer, *, span_edits=True, span_boundary_pointer=False, span_
 
 
 class SpanEditTests(unittest.TestCase):
+    def test_retry_defaults_only_for_localized_sentence_inference(self):
+        old = config_for(range(8), span_boundary_pointer=True, span_conditioned_payload=True)
+        localized = replace(old, span_copy_contrast=True, span_localization=True)
+        self.assertTrue(resolve_span_retry(localized, None))
+        self.assertFalse(resolve_span_retry(localized, False))
+        self.assertFalse(resolve_span_retry(localized, None, aggregate=True))
+        self.assertFalse(resolve_span_retry(localized, None, shallow=True))
+        self.assertFalse(resolve_span_retry(old, None))
+        self.assertTrue(resolve_span_retry(old, True))
+        with self.assertRaises(ValueError):
+            resolve_span_retry(localized, True, aggregate=True)
+        with self.assertRaises(ValueError):
+            resolve_span_retry(config_for(range(8), span_edits=False), True)
+
+    def test_ranked_starts_filter_weak_illegal_and_unaffordable_boundaries(self):
+        config = config_for(range(8))
+        base, eos = config.text_vocab_size, config.eos_token_id
+        logits = torch.full((5, config.vocab_size), -100.)
+        logits[:, eos] = 0.
+        logits[:, base:base + 3] = torch.tensor([-.5, -.5, -4.])
+        logits[:, base + 3] = 10.  # Outside the source.
+        logits[3, eos] = 5.
+        decoder = EditProgramDecoder(config, [2, 2, 2, 2, 1], 'cpu')
+        token = decoder.choose(logits, first=False, remaining=8, start_rank=torch.tensor([0, 1, 2, 0, 2]))
+        self.assertEqual(token.tolist(), [base, base + 1, eos, eos, eos])
+        self.assertEqual(decoder.await_stop.tolist(), [True, True, False, False, False])
+        short = EditProgramDecoder(config, [2] * 5, 'cpu')
+        token = short.choose(logits, first=False, remaining=2, start_rank=torch.tensor([0] * 5))
+        self.assertEqual(token.tolist(), [eos] * 5)
+
+    def test_retries_select_first_guarded_word_change_and_preserve_greedy_comparison(self):
+        source = 'We may get results.'
+        revised = 'We may obtain results.'
+        surface = 'We may get results!'
+        with tempfile.TemporaryDirectory() as directory:
+            tokenizer = build_subword_tokenizer([dict(source=source, target=revised)], Path(directory))
+            config = config_for(tokenizer)
+            bos, eos = config.bos_token_id, config.eos_token_id
+
+            def program(text):
+                return [bos, *encode_edit_program(source, text, tokenizer, config, 24)]
+
+            def padded(rows):
+                width = max(map(len, rows))
+                return torch.tensor([ids + [config.pad_token_id] * (width - len(ids)) for ids in rows])
+
+            copied = [bos, bos, config.text_vocab_size, config.text_vocab_size + 1,
+                      *tokenizer.encode('We', add_special_tokens=False), eos]
+            def generate(**kwargs):
+                if kwargs['span_start_rank'] is None:
+                    return padded([program(source), program(revised), copied, program(surface)])
+                self.assertEqual(kwargs['span_start_rank'].tolist(), [0, 1, 2, 1, 2, 3, 1, 2, 3])
+                self.assertEqual(kwargs['word_guidance'].tolist(), [0, 0, 0, 2, 2, 2, 3, 3, 3])
+                self.assertNotIn('labels', kwargs)
+                return padded([program('We may get 2 results.'), program(revised), program('We may gain results.'),
+                               program(surface), program('We get results.'), program('We may get.'),
+                               program('We may not get results.'), program('We must get results.'), program(revised)])
+
+            model = SimpleNamespace(config=config, generate=generate)
+            sources = [source] * 4
+            inputs = tokenizer(sources, return_tensors='pt')
+            inputs.update(word_guidance=torch.arange(4), labels=torch.ones(4))
+            results = generate_predictions(model, tokenizer, sources, inputs, 24, span_retry=True)
+            rows = [row for row, _ in results]
+            self.assertEqual([r['guarded_prediction'] for r in rows], [revised, revised, source, revised])
+            self.assertEqual([r['retry_start_rank'] for r in rows], [2, None, None, 4])
+            self.assertEqual([r['greedy_edit_status'] for r in rows], ['retain', 'edited', 'noop_edit', 'edited'])
+            self.assertEqual(results[0][1][:len(program(revised))], program(revised))
+            for row in rows:
+                row.update(source=source, reference=revised, generation_limit_reached=False,
+                           input_truncated=False, target_truncated=False)
+            metrics = sentence_metrics(rows, 'deep', 1.)
+            self.assertEqual(metrics['retry_selected_count'], 2)
+            self.assertEqual(metrics['greedy_guarded']['copy_rate'], .5)
+            self.assertEqual(metrics['greedy_guarded']['alphanumeric_copy_rate'], .75)
+            self.assertEqual(metrics['guarded_rewrite']['alphanumeric_copy_rate'], .25)
+
     def test_exact_edits_score_payload_and_location_per_sentence(self):
         source = 'We get results.'
         target = 'We obtain results.'
@@ -531,11 +608,14 @@ class SpanEditTests(unittest.TestCase):
             self.assertGreater(torch.count_nonzero(saved.span_start_head[-1].weight).item(), 0)
             self.assertGreater(torch.count_nonzero(saved.span_payload_projection.weight).item(), 0)
             self.assertEqual(before, (parent/'weights.pt').read_bytes())
-            evaluated, = read_rows(output/'evaluation'/'validation-26-copy-scale-0.5'/'predictions.jsonl')
+            evaluated, = read_rows(output/'evaluation'/'validation-26-copy-scale-0.5-retry'/'predictions.jsonl')
             single = rewrite_neural(row['source'], None, output, 'cpu', max_new_tokens=26, span_copy_scale=.5)
             self.assertEqual(single['prediction'], row['source'] if single['fallback'] else evaluated['prediction'])
             self.assertEqual(single['edits'], [] if single['fallback'] else evaluated['edits'])
             self.assertEqual(single['prediction'], evaluated['guarded_prediction'])
+            self.assertTrue(metrics['span_retry'])
+            self.assertEqual(single['retry_start_rank'], evaluated['retry_start_rank'])
+            self.assertEqual(single['greedy_guarded_prediction'], evaluated['greedy_guarded_prediction'])
             self.assertIn('edit_error', evaluated)
             self.assertEqual(single['fact_error'], evaluated['fact_error'])
             self.assertEqual(single['quality_error'], evaluated['quality_error'])

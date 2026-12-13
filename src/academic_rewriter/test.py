@@ -11,7 +11,7 @@ import torch
 from .evaluate import evaluate
 from .joint_words import changed_source_spans, checkpoint_word_task, open_vocabulary_evaluation_example
 from .lexical import evaluate_lexical, read_lexical_evaluation
-from .rewrite import generate_predictions, load_checkpoint
+from .rewrite import generate_predictions, load_checkpoint, resolve_span_retry, same_alphanumeric_text
 from .run import batch, file_hash, read_rows, target_token_count
 from .six_layer import NEURAL_DEPTHS, WORD_LAYERS
 from .span_edits import exact_edit_metrics, word_units
@@ -33,6 +33,8 @@ def parser():
                    help='Let P4 copy payload tokens only from the selected source range')
     p.add_argument('--span-aggregate-start', action='store_true',
                    help='Reproduce the previous summed-boundary opening decision for comparison')
+    p.add_argument('--span-retry', action=argparse.BooleanOptionalAction,
+                   help='Try other edit starts for near copies (default on for localization checkpoints)')
     p.add_argument('--device', help='Default: cuda when available, otherwise cpu')
     return p
 
@@ -47,6 +49,8 @@ def evaluation_output_path(args):
         folder += '-local-copy'
     if args.span_aggregate_start:
         folder += '-aggregate-start'
+    if args.span_retry:
+        folder += '-retry'
     return Path(args.output) if args.output else Path(args.checkpoint)/'evaluation'/folder
 
 
@@ -109,6 +113,18 @@ def sentence_metrics(predictions, depth, cross_entropy):
         metrics['guarded_rewrite']['exact_edits'] = exact_edit_metrics(
             (r['source'], r['reference'], r['guarded_prediction']) for r in predictions)
         metrics['fallback_counts'] = dict(Counter(row['fallback'] for row in predictions if row['fallback']))
+        guarded = metrics['guarded_rewrite']
+        guarded['alphanumeric_copy_rate'] = sum(
+            same_alphanumeric_text(r['source'], r['guarded_prediction']) for r in predictions) / len(predictions)
+        if 'retry_start_rank' in predictions[0]:
+            metrics['retry_selected_count'] = sum(r['retry_start_rank'] is not None for r in predictions)
+            metrics['greedy_guarded'] = dict(
+                copy_rate=sum(r['source'].strip() == r['greedy_guarded_prediction'].strip()
+                              for r in predictions) / len(predictions),
+                alphanumeric_copy_rate=sum(same_alphanumeric_text(r['source'], r['greedy_guarded_prediction'])
+                                           for r in predictions) / len(predictions),
+                exact_edits=exact_edit_metrics((r['source'], r['reference'], r['greedy_guarded_prediction'])
+                                               for r in predictions))
     return metrics
 
 
@@ -133,6 +149,7 @@ def run(args):
         raise ValueError('Empty evaluation split')
     device = torch.device(args.device or ('cuda' if torch.cuda.is_available() else 'cpu'))
     model, tokenizer, meta = load_checkpoint(root, device)
+    args.span_retry = resolve_span_retry(model.config, args.span_retry, aggregate=args.span_aggregate_start)
     model.validate_span_copy_scale(args.span_copy_scale)
     if args.span_aggregate_start and not model.config.span_edits:
         raise ValueError('span-aggregate-start requires a span editing checkpoint')
@@ -163,6 +180,8 @@ def run(args):
                if compare_depths else ['id', 'source', 'prediction', 'reference'])
     if model.config.span_edits:
         columns.extend(('guarded_prediction', 'fallback'))
+        if args.span_retry:
+            columns.extend(('greedy_guarded_prediction', 'retry_start_rank'))
     with (
         (out/'predictions.jsonl').open('w', encoding='utf8', newline='\n') as stream,
         (out/'predictions.csv').open('w', encoding='utf-8-sig', newline='') as csv_stream,
@@ -183,7 +202,8 @@ def run(args):
                 generated[depth] = generate_predictions(model, tokenizer, sources, inputs, args.max_new_tokens,
                                                         depth=depth, span_copy_scale=args.span_copy_scale,
                                                         span_local_copy=args.span_local_copy,
-                                                        span_aggregate_start=args.span_aggregate_start)
+                                                        span_aggregate_start=args.span_aggregate_start,
+                                                        span_retry=args.span_retry)
             shallow = word_task.rewrite_many(sources) if compare_depths else None
             for j, row in enumerate(chosen):
                 base = dict(id=row['id'], source=row['source'], reference=row['target'])
@@ -255,6 +275,7 @@ def run(args):
     if model.config.span_edits:
         metrics['span_copy_scale'] = args.span_copy_scale
         metrics['span_aggregate_start'] = args.span_aggregate_start
+        metrics['span_retry'] = args.span_retry
         metrics['selected_step'] = meta.get('selected_step')
         metrics['checkpoint_selection'] = meta.get('checkpoint_selection')
         metrics['weights_sha256'] = file_hash(root/'weights.pt')

@@ -1,6 +1,7 @@
 """Encode and apply edits at complete source word boundaries."""
 from difflib import SequenceMatcher
 from itertools import accumulate
+import math
 import re
 
 import torch
@@ -325,14 +326,25 @@ class EditProgramDecoder:
     def payload_ranges(self):
         return torch.stack((self.start, self.stop), dim=1).masked_fill(~self.in_payload[:, None], -1)
 
-    def choose(self, logits, *, first, remaining, aggregate_start=False):
+    def choose(self, logits, *, first, remaining, aggregate_start=False, start_rank=None):
         if first:
             return torch.full_like(self.counts, self.config.bos_token_id)
         minimum = torch.where(self.await_stop, self.start, self.next_start)
         allowed = _allowed_edit_tokens(self.config, self.payload_ids, self.counts, minimum, self.await_stop,
                                        self.in_payload, self.needs_payload, remaining=remaining)
         scores = logits.masked_fill(~allowed, -torch.inf)
-        if aggregate_start:
+        if start_rank is not None:
+            # Rank only legal first boundaries. Abstain on diffuse, low-mass
+            # alternatives or rows where the budget leaves no such boundary.
+            starts = scores[:, self.config.text_vocab_size:]
+            order = starts.argsort(dim=1, descending=True, stable=True)
+            selected = order.gather(1, start_rank[:, None])
+            score = starts.gather(1, selected).squeeze(1)
+            supported = (score >= starts.amax(1) - math.log(10)) & score.isfinite()
+            supported &= starts.logsumexp(1) > scores[:, self.config.eos_token_id]
+            token = torch.where(supported, selected.squeeze(1) + self.config.text_vocab_size,
+                                self.config.eos_token_id)
+        elif aggregate_start:
             # Match the grouped start/retain decision used by the action loss.
             starts = scores[:, self.config.text_vocab_size:]
             eos = scores[:, self.config.eos_token_id]

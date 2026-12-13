@@ -148,15 +148,84 @@ def load_checkpoint(checkpoint, device):
     return model, tokenizer, meta
 
 
+def resolve_span_retry(config, requested, *, aggregate=False, shallow=False):
+    if requested is None:
+        return config.span_localization and not aggregate and not shallow
+    if requested and (not config.span_edits or aggregate or shallow):
+        raise ValueError('--span-retry requires sentence-level span edits without --span-aggregate-start')
+    return requested
+
+
+def same_alphanumeric_text(source, prediction):
+    """Ignore case, spacing, hyphenation and punctuation when detecting near copies."""
+    def normalized(text):
+        return ''.join(char for char in text.casefold() if char.isalnum())
+    return normalized(source) == normalized(prediction)
+
+
+_MODALS = frozenset('can could may might must shall should will would'.split())
+
+
+def _eligible_retry(source, row):
+    text = row['guarded_prediction']
+    if row['fallback'] or same_alphanumeric_text(source, text):
+        return False
+    original, revised = (Counter(_WORDS.findall(value.casefold())) for value in (source, text))
+    if any(original[word] != revised[word] for word in _MODALS):
+        return False
+    # A deletion alone cannot earn selection by lowering the copy rate.
+    return any(any(char.isalpha() for char in word) for word in revised - original)
+
+
 def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, depth=None, span_copy_scale=1.,
-                         span_local_copy=False, span_aggregate_start=False):
+                         span_local_copy=False, span_aggregate_start=False, span_retry=False):
+    options = dict(depth=depth, span_copy_scale=span_copy_scale, span_local_copy=span_local_copy,
+                   span_aggregate_start=span_aggregate_start)
+    if span_retry:
+        resolve_span_retry(model.config, True, aggregate=span_aggregate_start)
+    results = _generate_once(model, tokenizer, sources, inputs, max_new_tokens, **options)
+    if not span_retry:
+        return results
+
+    import torch
+    from .span_edits import word_units
+
+    # Keep the original greedy decision for comparison. Only re-decode
+    # unchanged or surface-only rows, with no labels or reference inputs.
+    indices, ranks = [], []
+    for index, (row, tokens) in enumerate(results):
+        row.update(greedy_guarded_prediction=row['guarded_prediction'], greedy_edit_status=row['edit_status'],
+                   greedy_fallback=row['fallback'], retry_start_rank=None)
+        if same_alphanumeric_text(sources[index], row['guarded_prediction']):
+            first = 0 if tokens[2] == model.config.eos_token_id else 1
+            for rank in range(first, min(first + 3, len(word_units(sources[index])) + 1)):
+                indices.append(index)
+                ranks.append(rank)
+    if not indices:
+        return results
+    device = inputs['input_ids'].device
+    selection = torch.tensor(indices, device=device)
+    retry_inputs = {key: inputs[key].index_select(0, selection)
+                    for key in ('input_ids', 'attention_mask', 'word_guidance', 'boundary_anchors')
+                    if inputs.get(key) is not None}
+    alternatives = _generate_once(model, tokenizer, [sources[i] for i in indices], retry_inputs, max_new_tokens,
+                                  span_start_rank=torch.tensor(ranks, device=device), **options)
+    for index, rank, (row, tokens) in zip(indices, ranks, alternatives, strict=True):
+        original = results[index][0]
+        if original['retry_start_rank'] is None and _eligible_retry(sources[index], row):
+            results[index] = dict(original, **row, retry_start_rank=rank + 1), tokens
+    return results
+
+
+def _generate_once(model, tokenizer, sources, inputs, max_new_tokens, *, depth, span_copy_scale,
+                   span_local_copy, span_aggregate_start, span_start_rank=None):
     from .span_edits import apply_edit_program, word_units
 
     edit_mode = model.config.span_edits
     span_args = {}
     if edit_mode:
         span_args.update(edit_unit_counts=[len(word_units(source)) for source in sources],
-                         span_aggregate_start=span_aggregate_start,
+                         span_aggregate_start=span_aggregate_start, span_start_rank=span_start_rank,
                          edit_special_ids=tokenizer.all_special_ids, boundary_anchors=inputs.get('boundary_anchors'))
     sequences = model.generate(input_ids=inputs['input_ids'], attention_mask=inputs['attention_mask'],
                                max_new_tokens=max_new_tokens, depth=depth, word_guidance=inputs.get('word_guidance'),
@@ -196,7 +265,7 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
 
 
 def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *, span_copy_scale=1.,
-                   span_local_copy=False):
+                   span_local_copy=False, span_retry=None):
     import torch
 
     from .joint_words import checkpoint_word_task
@@ -208,6 +277,7 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
     config = model.config
     model.validate_span_copy_scale(span_copy_scale)
     depth = model.sentence_depths[-1] if depth is None else depth
+    span_retry = resolve_span_retry(config, span_retry, shallow=depth == 'shallow')
     if span_local_copy and (depth != 'deep' or not config.span_boundary_pointer):
         raise ValueError('span-local-copy requires a final rewrite with the span boundary pointer')
     if config.fuse_stage_outputs and depth != 'deep' and not (config.open_vocabulary_words and depth == 'shallow'):
@@ -244,7 +314,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
         if config.span_boundary_pointer:
             model_inputs['boundary_anchors'] = span_boundary_anchors([text], inputs, config).to(device)
         (generated, tokens), = generate_predictions(model, tokenizer, [text], model_inputs, budget, depth=depth,
-                                                    span_copy_scale=span_copy_scale, span_local_copy=span_local_copy)
+                                                    span_copy_scale=span_copy_scale, span_local_copy=span_local_copy,
+                                                    span_retry=span_retry)
     candidate = generated['prediction'] if config.span_edits else generated['prediction'].strip()
     if config.span_edits:
         fallback = generated['fallback']
@@ -263,12 +334,15 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
     if fallback and not config.fuse_stage_outputs:
         result['candidate'] = candidate
     if config.span_edits:
-        result.update(edits=[] if fallback else generated['edits'], edit_error=generated['edit_error'],
+        result.update(span_retry=span_retry, edits=[] if fallback else generated['edits'], edit_error=generated['edit_error'],
                       fact_error=generated['fact_error'], quality_error=generated['quality_error'],
                       edit_status=generated['edit_status'], span_copy_scale=span_copy_scale,
                       span_local_copy=span_local_copy or config.span_conditioned_payload,
                       span_conditioned_payload=config.span_conditioned_payload,
                       span_copy_contrast=config.span_copy_contrast, copied_spans=generated['copied_spans'])
+        if span_retry:
+            result.update({key: generated[key] for key in ('greedy_guarded_prediction', 'greedy_edit_status',
+                                                           'greedy_fallback', 'retry_start_rank')})
     return result
 
 
@@ -285,6 +359,8 @@ def main(argv=None):
     parser.add_argument('--span-copy-scale', type=float, default=1., help='Scale the learned span payload copy gate from 0 to 1')
     parser.add_argument('--span-local-copy', action='store_true',
                         help='Let P4 copy payload tokens only from the selected source range')
+    parser.add_argument('--span-retry', action=argparse.BooleanOptionalAction,
+                        help='Try other edit starts for near copies (default on for localization checkpoints)')
     args = parser.parse_args(argv)
     if not args.text.strip():
         parser.error('--text must contain a sentence')
@@ -296,6 +372,8 @@ def main(argv=None):
         parser.error('--span-copy-scale requires a span-edit checkpoint')
     if args.lexical_model and args.span_local_copy:
         parser.error('--span-local-copy requires a span boundary pointer checkpoint')
+    if args.lexical_model and args.span_retry:
+        parser.error('--span-retry requires a span-edit checkpoint')
 
     try:
         if args.lexical_model:
@@ -305,7 +383,7 @@ def main(argv=None):
         else:
             result = rewrite_neural(args.text, args.depth, args.checkpoint,
                                     args.device, args.max_new_tokens, span_copy_scale=args.span_copy_scale,
-                                    span_local_copy=args.span_local_copy)
+                                    span_local_copy=args.span_local_copy, span_retry=args.span_retry)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, ensure_ascii=True))
