@@ -16,7 +16,7 @@ from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 from transformers.modeling_outputs import CausalLMOutput
 
 from .models import ReferenceMamba
-from .span_edits import (EditProgramDecoder, constrained_edit_loss, payload_vocabulary,
+from .span_edits import (DEFAULT_REWRITE_LEVEL, REWRITE_LEVELS, EditProgramDecoder, constrained_edit_loss, payload_vocabulary,
                          span_payload_copy_mask, span_program_payload_ranges)
 
 NEURAL_DEPTHS = {'medium': 4, 'deep': 6}
@@ -66,6 +66,7 @@ class SixLayerConfig:
     span_conditioned_payload: bool = False
     span_copy_contrast: bool = False
     span_localization: bool = False
+    rewrite_control: bool = False
 
     def __post_init__(self):
         if self.recurrent_block not in RECURRENT_BLOCKS:
@@ -96,6 +97,8 @@ class SixLayerConfig:
             raise ValueError('Span copy contrast requires span-conditioned payloads')
         if self.span_localization and not self.span_copy_contrast:
             raise ValueError('Span localization requires span copy contrast')
+        if self.rewrite_control and not self.span_localization:
+            raise ValueError('Rewrite control requires span localization')
         if self.contextual_edits and not self.source_copy:
             raise ValueError('Contextual edit guidance requires source copying')
         if self.candidate_guidance and (self.prediction_stages != 4 or not self.replacement_labels):
@@ -377,6 +380,20 @@ class SixLayerRewriter(nn.Module):
                 nn.GELU(), nn.Linear(width, 1, bias=False))
             # Upgraded checkpoints initially produce the parent's boundary scores.
             nn.init.zeros_(self.span_start_head[-1].weight)
+        self.rewrite_embeddings = (nn.Parameter(torch.zeros(len(REWRITE_LEVELS), config.d_model))
+                                   if config.rewrite_control else None)
+
+    def _rewrite_vectors(self, tokens, rewrite_ids):
+        if self.rewrite_embeddings is None:
+            if rewrite_ids is not None:
+                raise ValueError('This checkpoint has no rewrite control')
+            return None
+        if rewrite_ids is None:
+            rewrite_ids = tokens.new_full((tokens.size(0),), REWRITE_LEVELS.index(DEFAULT_REWRITE_LEVEL))
+        if (rewrite_ids.dtype != torch.long or rewrite_ids.shape != (tokens.size(0),)
+                or not ((rewrite_ids >= 0) & (rewrite_ids < len(REWRITE_LEVELS))).all()):
+            raise ValueError('Expected one valid rewrite level per source')
+        return self.rewrite_embeddings[rewrite_ids]
 
     def _resolve_depth(self, depth):
         depth = self.sentence_depths[-1] if depth is None else depth
@@ -488,7 +505,7 @@ class SixLayerRewriter(nn.Module):
         if stage_features is not None and layer in self.prediction_stage_layers:
             stage_features[layer] = self._prediction_features(hidden, layer)
 
-    def _embed_sequence(self, tokens, mask, segments=None, focus=None):
+    def _embed_sequence(self, tokens, mask, segments=None, focus=None, rewrite_vectors=None):
         if tokens.size(1) > self.config.max_positions:
             raise ValueError('Combined source and target exceed position capacity')
         if not mask.bool().any(1).all() or torch.any(mask[:, 1:] > mask[:, :-1]):
@@ -496,6 +513,8 @@ class SixLayerRewriter(nn.Module):
         segments = torch.zeros_like(tokens) if segments is None else segments
         positions = torch.arange(tokens.size(1), device=tokens.device)
         hidden = self.token_embedding(tokens) + self.position_embedding(positions)[None] + self.segment_embedding(segments)
+        if rewrite_vectors is not None:
+            hidden = hidden + segments[..., None] * rewrite_vectors[:, None, :]
         if focus is not None:
             hidden = hidden + focus.unsqueeze(-1) * self.replacement_focus
         return self.embedding_dropout(hidden) * mask.unsqueeze(-1)
@@ -564,13 +583,14 @@ class SixLayerRewriter(nn.Module):
             raise ValueError('Expected source token anchors for every supported edit boundary')
 
     def sequence_logits(self, tokens, mask, segments=None, *, depth=None, word_guidance=None,
-                        boundary_anchors=None):
+                        boundary_anchors=None, rewrite_ids=None):
         depth = self._resolve_depth(depth)
         self._validate_guidance(tokens, word_guidance)
         if depth == 'deep':
             self._validate_boundary_anchors(tokens, boundary_anchors)
         stage_features = {} if self.final_fusion is not None and depth == 'deep' else None
-        hidden = self._encode(self._embed_sequence(tokens, mask, segments), mask, 0,
+        vectors = self._rewrite_vectors(tokens, rewrite_ids) if depth == 'deep' else None
+        hidden = self._encode(self._embed_sequence(tokens, mask, segments, rewrite_vectors=vectors), mask, 0,
                               NEURAL_DEPTHS[depth], word_guidance, stage_features=stage_features)
         return self._sequence_projection(hidden, depth, stage_features, tokens, mask, segments, word_guidance,
                                          boundary_anchors)
@@ -629,7 +649,7 @@ class SixLayerRewriter(nn.Module):
 
     def _labeled_outputs(self, input_ids, attention_mask, labels, depths, word_guidance, label_weights=None,
                          *, source_focus=None, boundary_anchors=None, edit_special_ids=(), span_action_weight=0.,
-                         copy_negatives=None):
+                         copy_negatives=None, rewrite_ids=None):
         self._validate_guidance(input_ids, word_guidance)
         if 'deep' in depths:
             self._validate_boundary_anchors(input_ids, boundary_anchors)
@@ -666,7 +686,8 @@ class SixLayerRewriter(nn.Module):
                 weights[i, boundary:end] = label_weights[i, labels[i] != -100]
             if guidance is not None:
                 guidance[i, :boundary] = word_guidance[i, attention_mask[i].bool()]
-        hidden = self._embed_sequence(tokens, mask, segments, focus)
+        vectors = self._rewrite_vectors(tokens, rewrite_ids) if 'deep' in depths else None
+        hidden = self._embed_sequence(tokens, mask, segments, focus, vectors)
         expected = expected[:, 1:]
         if aligned_negatives is not None:
             aligned_negatives = aligned_negatives[:, 1:]
@@ -721,14 +742,14 @@ class SixLayerRewriter(nn.Module):
 
     def sequence_losses(self, input_ids, attention_mask, labels, word_guidance=None, label_weights=None,
                         edit_labels=None, edit_label_weights=None, boundary_anchors=None, edit_special_ids=(),
-                        span_action_weight=0., edit_copy_negatives=None):
+                        span_action_weight=0., edit_copy_negatives=None, rewrite_ids=None):
         """Compute the auxiliary sentence and final rewrite objectives."""
         if self.config.span_edits:
             return {depth: self(input_ids, attention_mask, labels, depth=depth, word_guidance=word_guidance,
                                 label_weights=label_weights, edit_labels=edit_labels,
                                 edit_label_weights=edit_label_weights, boundary_anchors=boundary_anchors,
                                 edit_special_ids=edit_special_ids, span_action_weight=span_action_weight,
-                                edit_copy_negatives=edit_copy_negatives).loss
+                                edit_copy_negatives=edit_copy_negatives, rewrite_ids=rewrite_ids).loss
                     for depth in self.sentence_depths}
         outputs = self._labeled_outputs(input_ids, attention_mask, labels, self.sentence_depths,
                                         word_guidance, label_weights)
@@ -736,7 +757,7 @@ class SixLayerRewriter(nn.Module):
 
     def forward(self, input_ids, attention_mask, labels=None, *, depth=None, word_guidance=None,
                 label_weights=None, edit_labels=None, edit_label_weights=None, boundary_anchors=None,
-                edit_special_ids=(), span_action_weight=0., edit_copy_negatives=None, **kwargs):
+                edit_special_ids=(), span_action_weight=0., edit_copy_negatives=None, rewrite_ids=None, **kwargs):
         depth = self._resolve_depth(depth)
         if self.config.span_edits and depth == 'deep' and (labels is not None or edit_labels is not None):
             if edit_labels is None or label_weights is not None:
@@ -746,16 +767,18 @@ class SixLayerRewriter(nn.Module):
         if labels is None:
             return CausalLMOutput(logits=self.sequence_logits(input_ids, attention_mask, depth=depth,
                                                             word_guidance=word_guidance,
-                                                            boundary_anchors=boundary_anchors))
+                                                            boundary_anchors=boundary_anchors, rewrite_ids=rewrite_ids))
         return self._labeled_outputs(input_ids, attention_mask, labels, (depth,), word_guidance, label_weights,
                                      boundary_anchors=boundary_anchors, edit_special_ids=edit_special_ids,
-                                     span_action_weight=span_action_weight,
+                                     span_action_weight=span_action_weight, rewrite_ids=rewrite_ids,
                                      copy_negatives=edit_copy_negatives if depth == 'deep' else None)[depth]
 
     def step(self, tokens, positions, segments, valid, states, *, depth=None, word_guidance=None, copy_scale=1.,
-             focus=None, boundary_anchors=None, payload_ranges=None, cache_only=False):
+             focus=None, boundary_anchors=None, payload_ranges=None, cache_only=False, rewrite_vectors=None):
         depth = self._resolve_depth(depth)
         hidden = self.token_embedding(tokens) + self.position_embedding(positions) + self.segment_embedding(segments)
+        if rewrite_vectors is not None:
+            hidden = hidden + segments[:, None] * rewrite_vectors
         if focus is not None:
             hidden = hidden + focus[:, None] * self.replacement_focus
         hidden = self.embedding_dropout(hidden) * valid[:, None]
@@ -812,8 +835,10 @@ class SixLayerRewriter(nn.Module):
     def generate(self, input_ids, attention_mask, max_new_tokens=128, num_beams=1,
                  do_sample=False, early_stopping=False, *, depth=None, word_guidance=None,
                  edit_unit_counts=None, span_copy_scale=1., source_focus=None, boundary_anchors=None,
-                 edit_special_ids=(), span_local_copy=False, span_aggregate_start=False, span_start_rank=None, **kwargs):
+                 edit_special_ids=(), span_local_copy=False, span_aggregate_start=False, span_start_rank=None,
+                 rewrite_ids=None, **kwargs):
         replacement = source_focus is not None
+        vectors = self._rewrite_vectors(input_ids, rewrite_ids) if not replacement else None
         if span_start_rank is not None:
             if replacement or not self.config.span_edits or span_aggregate_start:
                 raise ValueError('Ranked starts require sentence-level span editing without aggregate opening')
@@ -888,6 +913,7 @@ class SixLayerRewriter(nn.Module):
                 break
             logits, states = self.step(token, lengths + index + int(replacement), torch.ones_like(lengths),
                                         ~finished, states, depth=depth, copy_scale=span_copy_scale,
+                                        rewrite_vectors=vectors,
                                         boundary_anchors=boundary_anchors,
                                         payload_ranges=decoder.payload_ranges() if local_copy else None)
         return torch.stack(output, 1)

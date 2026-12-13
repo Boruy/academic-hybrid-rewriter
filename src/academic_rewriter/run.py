@@ -1,5 +1,6 @@
 """Train the six-layer academic rewriter or continue a local checkpoint."""
 import argparse, hashlib, json, math, random, time
+from collections import Counter
 from dataclasses import replace
 from itertools import islice
 from pathlib import Path
@@ -8,12 +9,30 @@ from transformers import AutoTokenizer,PreTrainedTokenizerFast
 from tokenizers import Tokenizer,models,pre_tokenizers,trainers,processors,decoders
 from .joint_words import checkpoint_word_task, edit_target_weights, word_replacements
 from .lexical import read_lexical_training
-from .rewrite import generate_predictions
+from .rewrite import generate_predictions, same_alphanumeric_text
 from .six_layer import CHECKPOINT_DEPTHS, MIDDLE_BLOCKS, RECURRENT_BLOCKS, SixLayerConfig, SixLayerRewriter
-from .span_edits import (SPAN_COPY_CONTRAST_WEIGHT, edit_labels, exact_edit_metrics, span_boundary_anchors, span_copy_negatives,
+from .span_edits import (DEFAULT_REWRITE_LEVEL, REWRITE_LEVELS, SPAN_COPY_CONTRAST_WEIGHT, edit_labels,
+                         exact_edit_metrics, rewrite_level_id, span_boundary_anchors, span_copy_negatives,
                          span_payload_weights)
 
 SPAN_ACTION_LOSS_WEIGHT = .25
+
+
+def rewrite_batches(groups, size, seed):
+    """Cycle through independently shuffled training pools, rotating the extra slots."""
+    rng = random.Random(seed)
+    orders = [[] for _ in groups]
+    cursor = 0
+    while True:
+        batch_rows = []
+        for _ in range(size):
+            if not orders[cursor]:
+                orders[cursor] = list(groups[cursor])
+                rng.shuffle(orders[cursor])
+            batch_rows.append(orders[cursor].pop())
+            cursor = (cursor + 1) % len(groups)
+        rng.shuffle(batch_rows)
+        yield batch_rows
 
 
 def validation_rank(entry):
@@ -91,6 +110,9 @@ def _prepare_batch(rows, tokenizer, device, max_length, word_task=None, *, model
             inputs['span_action_weight'] = SPAN_ACTION_LOSS_WEIGHT
         if model_config.span_copy_contrast and supervise_edits:
             inputs['edit_copy_negatives'] = span_copy_negatives(rows, programs, tokenizer, model_config).to(device)
+        if model_config.rewrite_control and supervise_edits:
+            inputs['rewrite_ids'] = torch.tensor([rewrite_level_id(r['source'], r['target']) for r in rows],
+                                                 device=device)
         if span_payload_weight > 1.:
             inputs['edit_label_weights'] = span_payload_weights(inputs['edit_labels'], model_config, span_payload_weight)
     if edit_weight > 1.:
@@ -268,12 +290,24 @@ def run(args):
         args.source_copy = args.contextual_edits = True
     if open_words:
         args.word_data = None
-    span_mode = bool(args.span_edits) or (six_config.span_edits if parent else False)
+    if args.rewrite_control and args.span_edits is False:
+        raise ValueError('Rewrite control requires span edits')
+    span_mode = args.rewrite_control or bool(args.span_edits) or (six_config.span_edits if parent else False)
     select_edits = args.checkpoint_selection == 'best-edit-f05'
     select_best = args.checkpoint_selection != 'final'
     if select_edits and not span_mode:
         raise ValueError('best-edit-f05 requires span edits')
-    localization = args.span_localization or (six_config.span_localization if parent else False)
+    controlled = args.rewrite_control or (parent is not None and six_config.rewrite_control)
+    upgrade_control = parent is not None and controlled and not six_config.rewrite_control
+    localization = controlled or args.span_localization or (six_config.span_localization if parent else False)
+    if controlled or args.sampling == 'rewrite-balanced':
+        groups = [[] for _ in REWRITE_LEVELS]
+        for row in train:
+            groups[rewrite_level_id(row['source'], row['target'])].append(row)
+        if not all(groups):
+            raise ValueError('Rewrite control and balanced rewrite sampling require examples of all three levels')
+        if args.sampling == 'rewrite-balanced':
+            balanced_batches = rewrite_batches(groups, args.batch_size, args.seed)
     upgrade_localization = parent is not None and localization and not six_config.span_localization
     copy_contrast = localization or args.span_copy_contrast or (six_config.span_copy_contrast if parent else False)
     conditioned_payload = (args.span_conditioned_payload or copy_contrast
@@ -344,6 +378,8 @@ def run(args):
                              span_conditioned_payload=conditioned_payload, span_copy_contrast=copy_contrast)
     if localization and not six_config.span_localization:
         six_config = replace(six_config, span_localization=True)
+    if controlled and not six_config.rewrite_control:
+        six_config = replace(six_config, rewrite_control=True)
     if open_words and not isinstance(tokenizer.backend_tokenizer.decoder, decoders.ByteLevel):
         raise ValueError('Open-vocabulary words require a byte-level tokenizer')
     tokenizer.padding_side='right'; tokenizer.save_pretrained(out/'tokenizer')
@@ -358,6 +394,8 @@ def run(args):
         if upgrade_localization:
             for name, value in model.span_start_head.state_dict().items():
                 weights['span_start_head.' + name] = value
+        if upgrade_control:
+            weights['rewrite_embeddings'] = model.rewrite_embeddings.detach().clone()
         model.load_state_dict(weights, strict=True)
     if args.reject_truncation or span_mode:
         for split,rows in [('train',train),('validation',val)]:
@@ -431,7 +469,7 @@ def run(args):
                 triples.extend((row['source'], row['target'], result['guarded_prediction'])
                                for row, (result, _) in zip(rows, outputs, strict=True))
         losses = {name: value/denominators[name] for name, value in numerators.items()}
-        return losses, exact_edit_metrics(triples) if decode else None
+        return losses, triples
 
     def validation_score(by_depth):
         if six_config.fuse_stage_outputs:
@@ -445,7 +483,7 @@ def run(args):
         nonlocal validation_seconds,best_entry,unimproved
         validation_start=time.perf_counter()
         print(f'[validation {step}/{args.steps}] Evaluating {len(val)} pairs', flush=True)
-        by_depth, edits = validation_losses(decode=select_edits)
+        by_depth, triples = validation_losses(decode=select_edits or controlled)
         value = validation_score(by_depth)
         fixed_value=fixed_loss()
         if not math.isfinite(value): raise RuntimeError('Non-finite validation loss')
@@ -454,8 +492,18 @@ def run(args):
         after=optimizer.param_groups[0]['lr']
         entry={'step':step,'validation_cross_entropy':value,'fixed_train_batch_loss':fixed_value,'learning_rate':before,'next_learning_rate':after}
         entry['validation_cross_entropy_by_depth'] = by_depth
-        if edits is not None:
-            entry['guarded_exact_edits'] = edits
+        if triples:
+            edits = exact_edit_metrics(triples)
+            if select_edits:
+                entry['guarded_exact_edits'] = edits
+            if controlled:
+                entry['rewrite_validation'] = dict(
+                    level=DEFAULT_REWRITE_LEVEL, exact_edits=edits,
+                    copy_rate=sum(s.strip() == p.strip() for s, _, p in triples) / len(triples),
+                    alphanumeric_copy_rate=sum(same_alphanumeric_text(s, p) for s, _, p in triples) / len(triples),
+                    output_levels=dict(Counter(REWRITE_LEVELS[rewrite_level_id(s, p)] for s, _, p in triples)))
+                print(f"Guarded alphanumeric copy rate={entry['rewrite_validation']['alphanumeric_copy_rate']:.2%}",
+                      flush=True)
             print(f"Guarded validation edit F0.5={edits['f05']:.4f} starts={edits['matched_starts']} "
                   f"ranges={edits['matched_ranges']} matched={edits['matched']} "
                   f"missed={edits['missed']} extra={edits['extra']}", flush=True)
@@ -484,6 +532,8 @@ def run(args):
             if grammar_per_batch:
                 chosen.extend(random.sample(grammar_rows, grammar_per_batch))
             random.shuffle(chosen)
+        elif args.sampling == 'rewrite-balanced':
+            chosen = next(balanced_batches)
         elif args.sampling=='shuffle-epochs':
             if not order:
                 order=list(range(len(train))); random.shuffle(order); completed_epochs+=1
@@ -609,6 +659,12 @@ def run(args):
         result['span_conditioned_payload'] = six_config.span_conditioned_payload
         result['span_copy_contrast'] = six_config.span_copy_contrast
         result['span_localization'] = six_config.span_localization
+    if controlled or args.sampling == 'rewrite-balanced':
+        result['rewrite_training_counts'] = dict(zip(REWRITE_LEVELS, map(len, groups)))
+    if controlled:
+        result.update(rewrite_control=True, rewrite_level=DEFAULT_REWRITE_LEVEL,
+                      copy_objective='gold-vs-copy-and-retain',
+                      selected_rewrite_validation=(best_entry if select_best else final_validation)['rewrite_validation'])
     if six_config.span_conditioned_payload:
         result['span_action_loss_weight'] = SPAN_ACTION_LOSS_WEIGHT
     if six_config.span_copy_contrast:
@@ -680,6 +736,8 @@ def parser():
                    help='Train P4 to distinguish required span edits from exact source copies')
     p.add_argument('--span-localization', action='store_true',
                    help='Add local start scoring and exact first-boundary supervision to copy contrast')
+    p.add_argument('--rewrite-control', action='store_true',
+                   help='Condition P4 on lexical change and rank target decisions above copying')
     p.add_argument('--d-model',type=int,default=192,help='Six-layer hidden width')
     p.add_argument('--attention-heads',type=int,default=4,help='Six-layer attention head count')
     p.add_argument('--ffn-dim',type=int,default=768,help='Six-layer Transformer feed-forward width')
@@ -694,7 +752,7 @@ def parser():
                    default='best-validation', help='Select the final step, lowest validation CE or highest guarded '
                    'validation exact edit F0.5. Both validation modes include step 0.')
     p.add_argument('--early-stopping-patience',type=int,default=0,help='Stop after this many unimproved validation checks; 0 disables')
-    p.add_argument('--sampling', choices=['random-batches', 'shuffle-epochs', 'balanced'],
+    p.add_argument('--sampling', choices=['random-batches', 'shuffle-epochs', 'balanced', 'rewrite-balanced'],
                    default='shuffle-epochs', help='Balanced batches use half real pairs, rounded up')
     p.add_argument('--reject-truncation',action='store_true')
     p.add_argument('--overwrite',action='store_true',help='Explicitly allow replacing an existing output checkpoint')

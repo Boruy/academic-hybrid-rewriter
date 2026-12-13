@@ -12,14 +12,14 @@ import torch
 
 from academic_rewriter.joint_words import word_replacements
 from academic_rewriter.lexical import LexicalEdit
-from academic_rewriter.rewrite import (generate_predictions, load_checkpoint, resolve_span_retry, rewrite_neural,
+from academic_rewriter.rewrite import (generate_predictions, load_checkpoint, resolve_rewrite_level, resolve_span_retry, rewrite_neural,
                                        span_fact_error, span_quality_error)
-from academic_rewriter.run import build_subword_tokenizer, parser, read_rows, run, validation_rank
+from academic_rewriter.run import _prepare_batch, build_subword_tokenizer, parser, read_rows, rewrite_batches, run, validation_rank
 from academic_rewriter.six_layer import SixLayerConfig, SixLayerRewriter, SourceCopyHead
 from academic_rewriter.span_edits import (EditProgramDecoder, _CLOSE_COPIED_SPAN, apply_edit_program,
                                           constrained_edit_loss, edit_labels, encode_edit_program, exact_edit_metrics,
                                           span_boundary_anchors, span_copy_negatives, span_payload_copy_mask,
-                                          span_payload_weights)
+                                          span_payload_weights, rewrite_level_id)
 from academic_rewriter.test import parser as evaluation_parser, run as evaluate_checkpoint, sentence_metrics
 
 
@@ -37,6 +37,72 @@ def config_for(tokenizer, *, span_edits=True, span_boundary_pointer=False, span_
 
 
 class SpanEditTests(unittest.TestCase):
+    def test_rewrite_training_levels_and_balanced_sampling(self):
+        self.assertEqual(rewrite_level_id('Pre-trained model.', 'Pretrained MODEL!'), 0)
+        self.assertEqual(rewrite_level_id('We often test.', 'We test.'), 0)
+        self.assertEqual(rewrite_level_id('We get data.', 'We obtain data.'), 1)
+        self.assertEqual(rewrite_level_id('We get data.', 'We collect samples.'), 2)
+        groups = [[0, 3], [1], [2, 5]]
+        batches = rewrite_batches(groups, 4, 42)
+        first = [next(batches) for _ in range(3)]
+        self.assertEqual(sorted(i % 3 for batch in first for i in batch), [0] * 4 + [1] * 4 + [2] * 4)
+        self.assertEqual(first[0], next(rewrite_batches(groups, 4, 42)))
+        self.assertEqual(groups, [[0, 3], [1], [2, 5]])
+
+    def test_control_ranks_gold_against_retention_even_with_a_distractor(self):
+        config = replace(config_for(range(8), span_boundary_pointer=True, span_conditioned_payload=True),
+                         span_copy_contrast=True, span_localization=True, rewrite_control=True)
+        prefix = torch.tensor([[config.bos_token_id]])
+        gold = torch.tensor([[config.text_vocab_size]])
+        counts = torch.tensor([2])
+        for distractor in (0., 6.):
+            logits = torch.zeros(1, 1, config.vocab_size)
+            logits[0, 0, config.text_vocab_size + 1] = distractor
+            logits.requires_grad_()
+            plain = constrained_edit_loss(logits, prefix, gold, counts, config)
+            ranked = constrained_edit_loss(logits, prefix, gold, counts, config,
+                                           copy_negatives=torch.full_like(gold, config.eos_token_id))
+            penalty = ranked - plain
+            self.assertAlmostEqual(penalty.item(), .5 * math.log(2), places=5)
+            penalty.backward()
+            self.assertGreater(logits.grad[0, 0, config.eos_token_id].item(), 0)
+            self.assertLess(logits.grad[0, 0, config.text_vocab_size].item(), 0)
+            self.assertEqual(logits.grad[0, 0, config.text_vocab_size + 1].item(), 0)
+
+    def test_rewrite_control_learns_only_from_training_levels(self):
+        rows = [dict(source='We get data.', target=target)
+                for target in ('We get data!', 'We obtain data.', 'We collect samples.')]
+        with tempfile.TemporaryDirectory() as directory:
+            tokenizer = build_subword_tokenizer(rows, directory)
+        parent = replace(config_for(tokenizer, span_boundary_pointer=True, span_conditioned_payload=True),
+                         span_copy_contrast=True, span_localization=True)
+        config = replace(parent, rewrite_control=True)
+        self.assertFalse(resolve_span_retry(config, None))
+        self.assertEqual(resolve_rewrite_level(config, None), 'lexical')
+        with self.assertRaises(ValueError):
+            resolve_rewrite_level(parent, 'extended')
+        inputs, _ = _prepare_batch(rows, tokenizer, 'cpu', 24, model_config=config, supervise_edits=True)
+        self.assertEqual(inputs['rewrite_ids'].tolist(), [0, 1, 2])
+        self.assertEqual(inputs['edit_copy_negatives'][:, 1].tolist(), [-100, 2, 2])
+        held_out, _ = _prepare_batch(rows, tokenizer, 'cpu', 24, model_config=config)
+        self.assertNotIn('rewrite_ids', held_out)
+        self.assertNotIn('edit_copy_negatives', held_out)
+        model = SixLayerRewriter(config).eval()
+        self.assertEqual(torch.count_nonzero(model.rewrite_embeddings).item(), 0)
+        model.sequence_losses(**inputs)['deep'].backward()
+        grad = model.rewrite_embeddings.grad
+        self.assertTrue(torch.isfinite(grad).all())
+        self.assertTrue(grad.abs().sum(1).gt(0).all())
+        with torch.no_grad():
+            model.rewrite_embeddings.normal_(std=.1)
+            implicit = model(**held_out).logits
+            explicit = model(**held_out, rewrite_ids=torch.ones(3, dtype=torch.long)).logits
+            torch.testing.assert_close(implicit, explicit)
+            varied = model(**held_out, rewrite_ids=inputs['rewrite_ids']).logits
+            width = inputs['input_ids'].size(1)
+            torch.testing.assert_close(implicit[:, :width], varied[:, :width])
+            self.assertFalse(torch.allclose(implicit[0, width], varied[0, width]))
+
     def test_retry_defaults_only_for_localized_sentence_inference(self):
         old = config_for(range(8), span_boundary_pointer=True, span_conditioned_payload=True)
         localized = replace(old, span_copy_contrast=True, span_localization=True)
@@ -50,6 +116,43 @@ class SpanEditTests(unittest.TestCase):
             resolve_span_retry(localized, True, aggregate=True)
         with self.assertRaises(ValueError):
             resolve_span_retry(config_for(range(8), span_edits=False), True)
+
+    def test_upgrade_localized_parent_and_evaluate_at_fixed_level(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parent, output = root/'parent', root/'controlled'
+            parent.mkdir()
+            rows = [dict(id=str(i), source='We get data.', target=target)
+                    for i, target in enumerate(('We get data!', 'We obtain data.', 'We collect samples.'))]
+            (root/'train.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows), encoding='utf8')
+            (root/'validation.jsonl').write_text(json.dumps(rows[0])+'\n', encoding='utf8')
+            words = root/'words.jsonl'
+            words.write_text(json.dumps(WORDS[0])+'\n', encoding='utf8')
+            tokenizer = build_subword_tokenizer(rows + WORDS, parent/'tokenizer')
+            config = replace(config_for(tokenizer, span_boundary_pointer=True, span_conditioned_payload=True),
+                             span_copy_contrast=True, span_localization=True)
+            config.save(parent/'six_layer_config.json')
+            torch.save(SixLayerRewriter(config).state_dict(), parent/'weights.pt')
+            (parent/'result.json').write_text('{"model":"six_layer"}', encoding='utf8')
+            args = parser().parse_args(['--data', str(root), '--output', str(output), '--word-data', str(words),
+                                        '--init-checkpoint', str(parent), '--device', 'cpu', '--max-length', '24',
+                                        '--steps', '1', '--batch-size', '3', '--checkpoint-selection', 'final',
+                                        '--sampling', 'rewrite-balanced', '--rewrite-control'])
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = run(args)
+                metrics = evaluate_checkpoint(evaluation_parser().parse_args([
+                    '--data', str(root), '--checkpoint', str(output), '--split', 'validation',
+                    '--device', 'cpu', '--max-new-tokens', '26', '--rewrite-level', 'extended']))
+            saved, _, _ = load_checkpoint(output, 'cpu')
+            self.assertTrue(saved.config.rewrite_control)
+            self.assertGreater(saved.rewrite_embeddings.abs().sum().item(), 0)
+            self.assertEqual(result['rewrite_training_counts'], dict(minimal=1, lexical=1, extended=1))
+            self.assertEqual(result['selected_rewrite_validation']['level'], 'lexical')
+            self.assertFalse(metrics['span_retry'])
+            self.assertEqual(metrics['rewrite_level'], 'extended')
+            evaluated, = read_rows(output/'evaluation'/'validation-26-extended'/'predictions.jsonl')
+            single = rewrite_neural(rows[0]['source'], None, output, 'cpu', rewrite_level='extended')
+            self.assertEqual(single['prediction'], evaluated['guarded_prediction'])
 
     def test_ranked_starts_filter_weak_illegal_and_unaffordable_boundaries(self):
         config = config_for(range(8))
@@ -520,19 +623,22 @@ class SpanEditTests(unittest.TestCase):
         for localized in (False, True):
             with self.subTest(localized=localized):
                 self._check_cached_payload(localized)
+        self._check_cached_payload(True, controlled=True)
 
-    def _check_cached_payload(self, localized):
+    def _check_cached_payload(self, localized, controlled=False):
         pairs = [dict(source='We use data.', target='We use the data.'),
                  dict(source='We summarize findings.', target='We report the findings.')]
         with tempfile.TemporaryDirectory() as directory:
             tokenizer = build_subword_tokenizer(pairs, directory)
         config = config_for(tokenizer, span_boundary_pointer=True, span_conditioned_payload=True)
-        config = replace(config, span_copy_contrast=localized, span_localization=localized)
+        config = replace(config, span_copy_contrast=localized, span_localization=localized, rewrite_control=controlled)
         model = SixLayerRewriter(config).eval()
         with torch.no_grad():
             model.span_payload_projection.weight.fill_(.1)
             if localized:
                 model.span_start_head[-1].weight.fill_(.1)
+            if controlled:
+                model.rewrite_embeddings.normal_(std=.1)
             for pair in pairs:
                 with self.subTest(source=pair['source'], target=pair['target']):
                     source = pair['source']
@@ -544,7 +650,9 @@ class SpanEditTests(unittest.TestCase):
                     mask = torch.ones_like(tokens, dtype=torch.bool)
                     segments = torch.zeros_like(tokens)
                     segments[:, source_width:] = 1
-                    full = model.sequence_logits(tokens, mask, segments, boundary_anchors=anchors)
+                    levels = torch.tensor([2]) if controlled else None
+                    full = model.sequence_logits(tokens, mask, segments, boundary_anchors=anchors, rewrite_ids=levels)
+                    vectors = model._rewrite_vectors(tokens, levels)
                     counts = (anchors >= 0).sum(1) - 1
                     decoder = EditProgramDecoder(config, counts, 'cpu', special_ids=tokenizer.all_special_ids)
                     states = [None] * 6
@@ -560,7 +668,7 @@ class SpanEditTests(unittest.TestCase):
                             ranges = decoder.payload_ranges()
                         cached, states = model.step(token, torch.full_like(token, index), segments[:, index],
                                                     mask[:, index], states, boundary_anchors=anchors,
-                                                    payload_ranges=ranges)
+                                                    payload_ranges=ranges, rewrite_vectors=vectors)
                         torch.testing.assert_close(cached, full[:, index], atol=1e-5, rtol=1e-5)
 
     def test_adapt_a_fused_checkpoint_and_export_applied_edits(self):

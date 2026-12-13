@@ -13,6 +13,18 @@ from .lexical import LexicalEdit
 _WORD_UNITS = re.compile(r'\s*\S+|\s+\Z')
 _CLOSE_COPIED_SPAN = -2
 SPAN_COPY_CONTRAST_WEIGHT = .5
+REWRITE_LEVELS = ('minimal', 'lexical', 'extended')
+DEFAULT_REWRITE_LEVEL = 'lexical'
+_ENGLISH_WORD = re.compile('[a-z]+')
+
+
+def rewrite_level_id(source, revised):
+    """Training label or output diagnostic. Never infer a requested level from a held-out target."""
+    source, revised = source.lower(), revised.lower()
+    if ''.join(c for c in source if c.isalnum()) == ''.join(c for c in revised if c.isalnum()):
+        return 0
+    seen = set(_ENGLISH_WORD.findall(source))
+    return min(2, sum(word not in seen for word in _ENGLISH_WORD.findall(revised)))
 
 
 def word_units(text):
@@ -121,6 +133,9 @@ def span_copy_negatives(rows, labels, tokenizer, config):
     for row, (example, label) in enumerate(zip(rows, labels, strict=True)):
         source = word_units(example['source'])
         program = label[label != -100].tolist()
+        if config.rewrite_control and rewrite_level_id(example['source'], example['target']) > 0:
+            # Directly compare the annotated opening with immediate retention.
+            negatives[row, 1] = config.eos_token_id
         cursor = 1
         while cursor < len(program) - 1:
             start, stop = (token - base for token in program[cursor:cursor + 2])
@@ -303,8 +318,15 @@ def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(
         vocab = torch.arange(config.vocab_size, device=prefix.device)
         ends_span = (vocab >= config.text_vocab_size) | (vocab == config.eos_token_id)
         reproduces_source = (vocab == negative[:, None]) | ((negative[:, None] == _CLOSE_COPIED_SPAN) & ends_span)
-        alternatives = edit_scores.masked_fill(reproduces_source, -torch.inf)
-        contrast = (edit_scores.logsumexp(-1) - alternatives.logsumexp(-1)).sum() / max(1, len(negative))
+        if config.rewrite_control:
+            # Rank the actual reference token above copying. A third, unrelated
+            # token cannot satisfy this objective by absorbing probability.
+            copy_score = edit_scores.masked_fill(~reproduces_source, -torch.inf).logsumexp(-1)
+            gold_score = edit_scores.gather(1, gold[has_negative].unsqueeze(1)).squeeze(1)
+            contrast = F.softplus(copy_score - gold_score).sum() / max(1, len(negative))
+        else:
+            alternatives = edit_scores.masked_fill(reproduces_source, -torch.inf)
+            contrast = (edit_scores.logsumexp(-1) - alternatives.logsumexp(-1)).sum() / max(1, len(negative))
         loss = loss + SPAN_COPY_CONTRAST_WEIGHT * contrast
     return loss
 

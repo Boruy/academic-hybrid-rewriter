@@ -34,7 +34,7 @@ The replacement decoder adds a learned focus vector to the aligned source subwor
 
 Each optimizer update uses a sentence batch and a sampled batch of single-source-word replacement examples derived from v4 sentence pairs. The detector learns KEEP for unchanged source positions and EDIT for replaced or deleted positions. One-source-word changes aligned to nonempty replacement text supply the replacement objective. The replacement cross-entropy uses teacher forcing over the payload and EOS. Insertions and multi-source-word operations are supervised through the sentence edit program.
 
-The default objective sums 0.5 times P3 reference-sentence CE, 0.5 times P4 edit-program CE, 0.25 times edit-detector BCE averaged over P1–P3, and 0.25 times replacement CE. P4 gives replacement and insertion payload tokens twice the weight of control and boundary tokens during training. The latest recipe selects checkpoints using guarded validation edits. [Training command](LexiFAR_Training.md#train-the-latest-model)
+The default objective sums 0.5 times P3 reference-sentence CE, 0.5 times P4 edit-program CE, 0.25 times edit-detector BCE averaged over P1–P3, and 0.25 times replacement CE. P4 gives replacement and insertion payload tokens twice the weight of control and boundary tokens during training. The v9 localization recipe selects checkpoints using guarded validation edits. [Training command](LexiFAR_Training.md#train-the-v9-localization-baseline)
 
 ## Whole-word final edits
 
@@ -70,7 +70,19 @@ The main P4 objective still trains every legal continuation. The grouped action 
 
 With `--checkpoint-selection best-edit-f05`, validation decodes the source, applies the same guards as inference and aligns the returned sentence and the reference separately to the source. Each match requires the same whole-word range and replacement string in the same sentence. Counts are summed across sentences. F0.5 equals `5 × matched / (5 × matched + missed + 4 × extra)`, with zero for an empty denominator. Ties favor lower unweighted P4 validation cross-entropy, then the earlier step. The original `best-validation` option still ranks by loss alone.
 
+## Learned rewrite levels
+
+The v10 experiment adapts two ideas from prior work. [QCPG, ACL 2022, Tables 1–2](https://aclanthology.org/2022.acl-long.45.pdf) conditions paraphrase generation on multiple quality dimensions. On WikiAnswers its Self-BLEU fell from 23.4 to 21.4 while the semantic similarity score rose from 46.6 to 48.5. [Selective paraphrasing, EACL 2021, Sections 2.1–2.2](https://aclanthology.org/2021.eacl-main.307.pdf) combines marked spans to preserve with a diversity objective. LexiFAR implements its own lexical control and pairwise loss. The published results concern other models and corpora.
+
+With `--rewrite-control`, three trainable vectors of width 192 add 576 parameters. They start at zero when adapting a localization checkpoint. Add the selected vector to each P4 target input embedding from BOS onward, in both full and cached decoding. The source prefix, P3 sentence task and focused word decoder receive no vector.
+
+Training assigns levels using the target. Lowercase both texts and assign `minimal` if their alphanumeric sequences match. Otherwise count occurrences of target words matching `[a-z]+` absent from the source word set. Zero, one and at least two occurrences map to `minimal`, `lexical` and `extended`. This proxy can count articles and spelling changes. It cannot measure semantic equivalence or syntactic restructuring. Validation and inference request one fixed level independently of the reference. Training-time validation uses `lexical`.
+
+At the first divergence from an exact span copy, replace the previous penalty on total copy probability with `softplus(log p(copy) − log p(gold))`. When closing a copied prefix would reproduce the source, sum the probabilities of legal closing actions for the negative. On lexical and extended pairs also compare immediate EOS with the gold first boundary. Average over marked decisions and retain the 0.5 coefficient within P4. This term is training-only. Unchanged pairs contribute no negatives. P4 validation CE still uses legal continuations without these auxiliary terms.
+
 ## Inference and evaluation
+
+Controlled checkpoints default to `lexical` and single-pass decoding. They also guard against changed counts of common modal verbs. Explicit `--span-retry` keeps the requested level across attempts. The [validation protocol](LexiFAR_Training.md#train-and-compare-rewrite-levels) reports changes in lexical overlap and exact reference matches separately.
 
 V9 checkpoints record their open-vocabulary mode, stage layout, boundary pointer and span-conditioning settings in `six_layer_config.json`. Span-conditioned checkpoints use local copying automatically. The decoder still conditions on the full source prefix.
 

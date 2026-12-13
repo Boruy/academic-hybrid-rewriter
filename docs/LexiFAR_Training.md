@@ -2,6 +2,46 @@
 
 Run the commands in PowerShell from an installed checkout with the prepared v4 corpus. Adjust `P:\MLProject` if your checkout is elsewhere. [Environment setup](Environment_Setup.md) · [Prepare v4](Dataset_Card.md#public-revision-corpus-v4)
 
+## Train and compare rewrite levels
+
+This v10 pilot starts from the completed v9 localization checkpoint. Use a fresh output directory. The frozen v4 files stay intact. The training pools contain 8,287 minimal, 3,446 lexical and 1,467 extended examples under the [level definitions](LexiFAR_Architecture.md#learned-rewrite-levels). The sampler shuffles each pool, takes turns across pools and reshuffles an exhausted pool. At batch size 16, 600 steps expose the model to 3,200 examples per level, including repeats. The fixed final step measures an updated model even if the initial checkpoint has the highest validation F0.5. This is a pilot budget, not an optimal step estimate.
+
+```powershell
+& {
+    Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
+    $python = '.\.venv\Scripts\python.exe'
+    $parent = 'runs/six_layer_joint_v9_v4_span_localization'
+    $checkpoint = 'runs/six_layer_joint_v10_v4_rewrite_control'
+    & $python -m unittest discover -s tests -v
+    if ($LASTEXITCODE -ne 0) { throw 'Regression checks failed.' }
+    & $python scripts/train_six_layer.py --init-checkpoint $parent --rewrite-control `
+        --sampling rewrite-balanced --checkpoint-selection final --steps 600 --lr 0.00003 `
+        --eval-every 100 --log-every 50 --seed 42 --output $checkpoint
+    if ($LASTEXITCODE -ne 0) { throw 'Training failed.' }
+}
+```
+
+Compare the same 93 validation inputs across the parent and three requested levels. The evaluation folders include the level name. For a single sentence, the same `--rewrite-level` flag is available in `academic_rewriter.rewrite`.
+
+```powershell
+& {
+    Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
+    $python = '.\.venv\Scripts\python.exe'
+    $parent = 'runs/six_layer_joint_v9_v4_span_localization'
+    $checkpoint = 'runs/six_layer_joint_v10_v4_rewrite_control'
+    $options = @('--data', '.cache/academic-pairs-v4', '--split', 'validation',
+                 '--max-new-tokens', '194', '--batch-size', '8', '--no-span-retry')
+    & $python -m academic_rewriter.test @options --checkpoint $parent --output "$checkpoint/evaluation/validation-parent"
+    if ($LASTEXITCODE -ne 0) { throw 'Parent evaluation failed.' }
+    foreach ($level in @('minimal', 'lexical', 'extended')) {
+        & $python -m academic_rewriter.test @options --checkpoint $checkpoint --rewrite-level $level
+        if ($LASTEXITCODE -ne 0) { throw "Evaluation failed for $level." }
+    }
+}
+```
+
+Inspect `rewrite_validation` at step 0 and later steps in `validation_progress.jsonl`. In each evaluation compare raw and guarded copy rates, `guarded_rewrite.alphanumeric_copy_rate`, `output_levels`, precise edit matches, extra edits and fallbacks. The controlled model additionally checks modality, so use raw outputs and step 0 to distinguish guard effects. Review changed sentences for meaning, terminology and fluency. Reject lower overlap obtained by corrupting text. To isolate sampling, repeat the same pilot with `--sampling shuffle-epochs` in a different directory. For a sampling-only control, keep the localized parent, remove `--rewrite-control` and specify a separate output. Keep test data out of level selection.
+
 ## Compare retries with greedy decoding
 
 For a completed localization checkpoint, run this comparison before further training. Both modes use the same weights. The retry pass sees only the source and its model features. Validation during training still uses one greedy program per sentence.
@@ -23,7 +63,7 @@ For a completed localization checkpoint, run this comparison before further trai
 
 In `evaluation/validation-194-retry/metrics.json`, compare `greedy_guarded` with `guarded_rewrite`. Check `copy_rate`, `alphanumeric_copy_rate` (ignoring case and non-alphanumeric characters), and `exact_edits`, especially `extra` and `f05`. Inspect the rows with a nonempty `retry_start_rank` in the CSV for fluency and meaning. Changing a word can still introduce errors. The retry batch can be up to three times the original size. Reduce `--batch-size` if needed.
 
-Localization checkpoints enable retries for final sentence output by default. Use `--no-span-retry` for the previous greedy behavior. Older span checkpoints can opt in with `--span-retry`. The aggregate-start comparison runs separately.
+V9 localization checkpoints enable retries for final sentence output by default. Use `--no-span-retry` for the previous greedy behavior. Other span checkpoints can opt in with `--span-retry`. The aggregate-start comparison runs separately.
 
 ## Check the existing weights first
 
@@ -47,7 +87,7 @@ The December 11 copy-contrast run selected step 0. Its weights match the span-co
 
 Compare `test-194-best-start` and `test-194-aggregate-start` by ID. The latter reproduces the old opening rule with current guards. Keep these inspected test results diagnostic. Use validation for checkpoint selection.
 
-## Train the latest model
+## Train the v9 localization baseline
 
 The [localization trial](LexiFAR_Architecture.md#localizing-the-edit-start) uses the same completed span-conditioned parent, seed 42, learning rate 0.00003 and 2,000 updates as the `span_edit_f05` control. It adds a start scorer and exact opening supervision. The new output directory keeps the control intact. Every 100 updates and at step 0, decode all 93 validation sentences. Rank by guarded exact edit F0.5 and break ties with lower P4 validation CE. Check `selected_step` and `selected_guarded_exact_edits` in `result.json`. A step 0 selection contains no optimizer updates.
 

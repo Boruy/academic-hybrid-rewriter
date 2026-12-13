@@ -148,9 +148,21 @@ def load_checkpoint(checkpoint, device):
     return model, tokenizer, meta
 
 
+def resolve_rewrite_level(config, requested, *, shallow=False):
+    from .span_edits import DEFAULT_REWRITE_LEVEL, REWRITE_LEVELS
+
+    if not config.rewrite_control or shallow:
+        if requested is not None:
+            raise ValueError('--rewrite-level requires a final checkpoint trained with --rewrite-control')
+        return None
+    if requested is not None and requested not in REWRITE_LEVELS:
+        raise ValueError(f'Unknown rewrite level: {requested}')
+    return requested or DEFAULT_REWRITE_LEVEL
+
+
 def resolve_span_retry(config, requested, *, aggregate=False, shallow=False):
     if requested is None:
-        return config.span_localization and not aggregate and not shallow
+        return config.span_localization and not config.rewrite_control and not aggregate and not shallow
     if requested and (not config.span_edits or aggregate or shallow):
         raise ValueError('--span-retry requires sentence-level span edits without --span-aggregate-start')
     return requested
@@ -164,6 +176,10 @@ def same_alphanumeric_text(source, prediction):
 
 
 _MODALS = frozenset('can could may might must shall should will would'.split())
+
+
+def _modal_counts(text):
+    return Counter(word for word in _WORDS.findall(text.casefold()) if word in _MODALS)
 
 
 def _eligible_retry(source, row):
@@ -206,7 +222,7 @@ def generate_predictions(model, tokenizer, sources, inputs, max_new_tokens, *, d
     device = inputs['input_ids'].device
     selection = torch.tensor(indices, device=device)
     retry_inputs = {key: inputs[key].index_select(0, selection)
-                    for key in ('input_ids', 'attention_mask', 'word_guidance', 'boundary_anchors')
+                    for key in ('input_ids', 'attention_mask', 'word_guidance', 'boundary_anchors', 'rewrite_ids')
                     if inputs.get(key) is not None}
     alternatives = _generate_once(model, tokenizer, [sources[i] for i in indices], retry_inputs, max_new_tokens,
                                   span_start_rank=torch.tensor(ranks, device=device), **options)
@@ -225,6 +241,7 @@ def _generate_once(model, tokenizer, sources, inputs, max_new_tokens, *, depth, 
     span_args = {}
     if edit_mode:
         span_args.update(edit_unit_counts=[len(word_units(source)) for source in sources],
+                         rewrite_ids=inputs.get('rewrite_ids'),
                          span_aggregate_start=span_aggregate_start, span_start_rank=span_start_rank,
                          edit_special_ids=tokenizer.all_special_ids, boundary_anchors=inputs.get('boundary_anchors'))
     sequences = model.generate(input_ids=inputs['input_ids'], attention_mask=inputs['attention_mask'],
@@ -247,8 +264,11 @@ def _generate_once(model, tokenizer, sources, inputs, max_new_tokens, *, depth, 
             status = 'edited'
             if prediction == source:
                 status = 'retain' if tokens[2] == model.config.eos_token_id else 'noop_edit'
+            fact_error = span_fact_error(source, prediction)
+            if model.config.rewrite_control and not fact_error and _modal_counts(source) != _modal_counts(prediction):
+                fact_error = 'changed_modality'
             result = dict(prediction=prediction, edits=[asdict(edit) for edit in edits],
-                          edit_error=None, fact_error=span_fact_error(source, prediction),
+                          edit_error=None, fact_error=fact_error,
                           quality_error=span_quality_error(source, prediction, edits), edit_status=status)
         if not result['prediction']:
             fallback = 'empty_candidate'
@@ -265,12 +285,12 @@ def _generate_once(model, tokenizer, sources, inputs, max_new_tokens, *, depth, 
 
 
 def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *, span_copy_scale=1.,
-                   span_local_copy=False, span_retry=None):
+                   span_local_copy=False, span_retry=None, rewrite_level=None):
     import torch
 
     from .joint_words import checkpoint_word_task
     from .six_layer import NEURAL_DEPTHS, WORD_LAYERS
-    from .span_edits import span_boundary_anchors
+    from .span_edits import REWRITE_LEVELS, span_boundary_anchors
 
     device = torch.device(device or ('cuda' if torch.cuda.is_available() else 'cpu'))
     model, tokenizer, meta = load_checkpoint(checkpoint, device)
@@ -278,6 +298,7 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
     model.validate_span_copy_scale(span_copy_scale)
     depth = model.sentence_depths[-1] if depth is None else depth
     span_retry = resolve_span_retry(config, span_retry, shallow=depth == 'shallow')
+    rewrite_level = resolve_rewrite_level(config, rewrite_level, shallow=depth == 'shallow')
     if span_local_copy and (depth != 'deep' or not config.span_boundary_pointer):
         raise ValueError('span-local-copy requires a final rewrite with the span boundary pointer')
     if config.fuse_stage_outputs and depth != 'deep' and not (config.open_vocabulary_words and depth == 'shallow'):
@@ -313,6 +334,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
                             word_guidance=word_task.guidance([text], inputs) if word_task else None)
         if config.span_boundary_pointer:
             model_inputs['boundary_anchors'] = span_boundary_anchors([text], inputs, config).to(device)
+        if rewrite_level:
+            model_inputs['rewrite_ids'] = torch.tensor([REWRITE_LEVELS.index(rewrite_level)], device=device)
         (generated, tokens), = generate_predictions(model, tokenizer, [text], model_inputs, budget, depth=depth,
                                                     span_copy_scale=span_copy_scale, span_local_copy=span_local_copy,
                                                     span_retry=span_retry)
@@ -334,6 +357,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
     if fallback and not config.fuse_stage_outputs:
         result['candidate'] = candidate
     if config.span_edits:
+        if rewrite_level:
+            result['rewrite_level'] = rewrite_level
         result.update(span_retry=span_retry, edits=[] if fallback else generated['edits'], edit_error=generated['edit_error'],
                       fact_error=generated['fact_error'], quality_error=generated['quality_error'],
                       edit_status=generated['edit_status'], span_copy_scale=span_copy_scale,
@@ -347,6 +372,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
 
 
 def main(argv=None):
+    from .span_edits import REWRITE_LEVELS
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--depth', choices=['shallow', 'medium', 'deep'],
                         help='Use shallow word edits or select an earlier checkpoint output')
@@ -360,7 +387,8 @@ def main(argv=None):
     parser.add_argument('--span-local-copy', action='store_true',
                         help='Let P4 copy payload tokens only from the selected source range')
     parser.add_argument('--span-retry', action=argparse.BooleanOptionalAction,
-                        help='Try other edit starts for near copies (default on for localization checkpoints)')
+                        help='Try other starts for near copies (default on for localization without rewrite control)')
+    parser.add_argument('--rewrite-level', choices=REWRITE_LEVELS, help='Requested lexical change for controlled P4')
     args = parser.parse_args(argv)
     if not args.text.strip():
         parser.error('--text must contain a sentence')
@@ -374,6 +402,8 @@ def main(argv=None):
         parser.error('--span-local-copy requires a span boundary pointer checkpoint')
     if args.lexical_model and args.span_retry:
         parser.error('--span-retry requires a span-edit checkpoint')
+    if args.lexical_model and args.rewrite_level:
+        parser.error('--rewrite-level requires a controlled neural checkpoint')
 
     try:
         if args.lexical_model:
@@ -383,7 +413,8 @@ def main(argv=None):
         else:
             result = rewrite_neural(args.text, args.depth, args.checkpoint,
                                     args.device, args.max_new_tokens, span_copy_scale=args.span_copy_scale,
-                                    span_local_copy=args.span_local_copy, span_retry=args.span_retry)
+                                    span_local_copy=args.span_local_copy, span_retry=args.span_retry,
+                                    rewrite_level=args.rewrite_level)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, ensure_ascii=True))
