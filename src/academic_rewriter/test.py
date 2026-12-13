@@ -11,8 +11,8 @@ import torch
 from .evaluate import evaluate
 from .joint_words import changed_source_spans, checkpoint_word_task, open_vocabulary_evaluation_example
 from .lexical import evaluate_lexical, read_lexical_evaluation
-from .rewrite import (generate_predictions, load_checkpoint, resolve_rewrite_level, resolve_span_retry,
-                      same_alphanumeric_text)
+from .rewrite import (add_selective_predictions, generate_predictions, load_checkpoint, resolve_rewrite_level,
+                      resolve_span_retry, same_alphanumeric_text)
 from .run import batch, file_hash, read_rows, target_token_count
 from .six_layer import NEURAL_DEPTHS, WORD_LAYERS
 from .span_edits import REWRITE_LEVELS, exact_edit_metrics, rewrite_level_id, word_units
@@ -37,6 +37,7 @@ def parser():
     p.add_argument('--span-retry', action=argparse.BooleanOptionalAction,
                    help='Try other starts for near copies (default on for localization without rewrite control)')
     p.add_argument('--rewrite-level', choices=REWRITE_LEVELS, help='Fixed lexical change level for the entire split')
+    p.add_argument('--selective-edits', action='store_true', help='Also report edits reviewed by P3')
     p.add_argument('--device', help='Default: cuda when available, otherwise cpu')
     return p
 
@@ -55,6 +56,8 @@ def evaluation_output_path(args):
         folder += '-retry'
     if args.rewrite_level:
         folder += f'-{args.rewrite_level}'
+    if getattr(args, 'selective_edits', False):
+        folder += '-selective'
     return Path(args.output) if args.output else Path(args.checkpoint)/'evaluation'/folder
 
 
@@ -114,15 +117,24 @@ def sentence_metrics(predictions, depth, cross_entropy):
             ),
         )
     if predictions and all('guarded_prediction' in row for row in predictions):
-        metrics['guarded_rewrite'] = evaluate([dict(row, prediction=row['guarded_prediction']) for row in predictions])
-        metrics['guarded_rewrite']['exact_edits'] = exact_edit_metrics(
-            ((r['source'], r['reference'], r['guarded_prediction']) for r in predictions), detailed=True)
+        for mode in ('guarded', 'selective'):
+            field = f'{mode}_prediction'
+            if field not in predictions[0]:
+                continue
+            scores = evaluate([dict(row, prediction=row[field]) for row in predictions])
+            scores['exact_edits'] = exact_edit_metrics(
+                ((r['source'], r['reference'], r[field]) for r in predictions), detailed=True)
+            scores['output_levels'] = dict(Counter(REWRITE_LEVELS[rewrite_level_id(r['source'], r[field])]
+                                                   for r in predictions))
+            scores['alphanumeric_copy_rate'] = sum(
+                same_alphanumeric_text(r['source'], r[field]) for r in predictions) / len(predictions)
+            metrics[f'{mode}_rewrite'] = scores
+        if 'selective_rewrite' in metrics:
+            metrics['selective_rewrite'].update(
+                accepted_count=sum(len(r['accepted_edits']) for r in predictions),
+                rejected_counts=dict(Counter(e['reason'] for r in predictions for e in r['rejected_edits'])),
+                fallback_counts=dict(Counter(r['selective_fallback'] for r in predictions if r['selective_fallback'])))
         metrics['fallback_counts'] = dict(Counter(row['fallback'] for row in predictions if row['fallback']))
-        guarded = metrics['guarded_rewrite']
-        guarded['output_levels'] = dict(Counter(REWRITE_LEVELS[rewrite_level_id(r['source'], r['guarded_prediction'])]
-                                                for r in predictions))
-        guarded['alphanumeric_copy_rate'] = sum(
-            same_alphanumeric_text(r['source'], r['guarded_prediction']) for r in predictions) / len(predictions)
         if 'retry_start_rank' in predictions[0]:
             metrics['retry_selected_count'] = sum(r['retry_start_rank'] is not None for r in predictions)
             metrics['greedy_guarded'] = dict(
@@ -156,6 +168,8 @@ def run(args):
         raise ValueError('Empty evaluation split')
     device = torch.device(args.device or ('cuda' if torch.cuda.is_available() else 'cpu'))
     model, tokenizer, meta = load_checkpoint(root, device)
+    if args.selective_edits and not model.config.edit_context:
+        raise ValueError('selective-edits requires an edit-context checkpoint')
     args.span_retry = resolve_span_retry(model.config, args.span_retry, aggregate=args.span_aggregate_start)
     args.rewrite_level = resolve_rewrite_level(model.config, args.rewrite_level)
     model.validate_span_copy_scale(args.span_copy_scale)
@@ -188,6 +202,8 @@ def run(args):
                if compare_depths else ['id', 'source', 'prediction', 'reference'])
     if model.config.span_edits:
         columns.extend(('guarded_prediction', 'fallback'))
+        if args.selective_edits:
+            columns.extend(('selective_prediction', 'selective_fallback'))
         if args.span_retry:
             columns.extend(('greedy_guarded_prediction', 'retry_start_rank'))
     with (
@@ -215,6 +231,8 @@ def run(args):
                                                         span_local_copy=args.span_local_copy,
                                                         span_aggregate_start=args.span_aggregate_start,
                                                         span_retry=args.span_retry)
+                if args.selective_edits:
+                    add_selective_predictions(model, tokenizer, sources, inputs, generated[depth])
             shallow = word_task.rewrite_many(sources) if compare_depths else None
             for j, row in enumerate(chosen):
                 base = dict(id=row['id'], source=row['source'], reference=row['target'])
@@ -289,6 +307,8 @@ def run(args):
         metrics['span_retry'] = args.span_retry
         metrics['rewrite_level'] = args.rewrite_level
         metrics['edit_context'] = model.config.edit_context
+        metrics['selective_edits'] = args.selective_edits
+        metrics['split_sha256'] = file_hash(split_path)
         metrics['selected_step'] = meta.get('selected_step')
         metrics['checkpoint_selection'] = meta.get('checkpoint_selection')
         metrics['weights_sha256'] = file_hash(root/'weights.pt')

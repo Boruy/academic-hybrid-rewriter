@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-from .lexical import LexicalFormalizer
+from .lexical import LexicalEdit, LexicalFormalizer, apply_word_edits
 from .prepare import numbers
 
 
@@ -202,6 +202,142 @@ def _modal_counts(text):
     return Counter(word for word in _WORDS.findall(text.casefold()) if word in _MODALS)
 
 
+_ARTICLES = frozenset(('a', 'an', 'the'))
+_FUNCTION_WORDS = _ARTICLES | frozenset('of by in to on for and or with from as at'.split())
+
+
+def _proposal_error(source, edit):
+    """Check loss of content even when P4 encodes a deletion as a replacement."""
+    old, new = (s.strip().casefold() for s in (edit.source, edit.target))
+    connective = old == '/' and new in ('and', 'or')
+    if (old.count('/') != new.count('/') and not connective) or re.search(r'[.,!?][.,!?]', new):
+        return 'unsafe_punctuation'
+    if not new:
+        previous = source[:edit.start].casefold().split()
+        duplicate = (previous and previous[-1] == old and old.isalpha()
+                     and old not in _GRAMMATICAL_REPEATS)
+        if old not in _ARTICLES and not duplicate:
+            return 'unsupported_deletion'
+    before, after = (_WORDS.findall(s) for s in (old, new))
+    if set(before) - _FUNCTION_WORDS and new and not set(after) - _FUNCTION_WORDS:
+        return 'lost_content'
+    if before and after and (len(before) != len(after) and not set(before).intersection(after)
+                             and not same_alphanumeric_text(old, new)):
+        return 'unanchored_phrase'
+    if len(before) == len(after) == 1 and len(new) >= 3 and old.startswith(new) and len(old) - len(new) > 3:
+        return 'truncated_word'
+    return None
+
+
+def _weak_positions(source, offsets, probabilities):
+    """Find local minima of P3 edit probability among complete source words."""
+    words = []
+    for match in re.finditer(r'\S+', source):
+        scores = [p for (left, right), p in zip(offsets, probabilities, strict=True)
+                  if left < match.end() and right > match.start() and left < right]
+        words.append((match.start(), match.end(), max(scores, default=0.)))
+    return {(start, end) for prev, (start, end, score), following in zip(words, words[1:], words[2:])
+            if 0 < score < min(prev[2], following[2])}
+
+
+def select_edits(source, row, score_change, weak_positions=()):
+    """Consider complete P4 edits in source order. Never use a reference to select edits."""
+    accepted, rejected, decisions = [], [], []
+    current = source
+    if row['fallback'] in ('invalid_edit_program', 'no_end_token', 'empty_candidate'):
+        return dict(selective_prediction=source, accepted_edits=[], rejected_edits=[],
+                    selective_fallback=row['fallback'], edit_decisions=[])
+    for record in row['edits']:
+        edit = LexicalEdit(**record)
+        proposed = accepted + [edit]
+        candidate = apply_word_edits(source, proposed)
+        start = edit.start + len(current) - len(source)
+        # A preceding accepted edit may have changed the length of the prefix.
+        left = current[:start]
+        right = source[edit.end:]
+        parts = [s for s in (left, edit.target, right) if s]
+        reason = None
+        if not candidate.strip() or any(not (a[-1].isspace() or b[0].isspace()) for a, b in zip(parts, parts[1:])):
+            reason = 'invalid_join'
+        reason = (reason or span_fact_error(source, candidate)
+                  or ('changed_modality' if _modal_counts(source) != _modal_counts(candidate) else None)
+                  or span_quality_error(source, candidate, proposed) or context_error(source, candidate)
+                  or _proposal_error(source, edit))
+        gain = None
+        # Allow hyphen/space convention changes without favoring shorter BPE spellings.
+        spacing = (re.sub(r'(?<=[A-Za-z])-(?=[A-Za-z])', ' ', edit.source)
+                   == re.sub(r'(?<=[A-Za-z])-(?=[A-Za-z])', ' ', edit.target))
+        word_start = edit.start + len(edit.source) - len(edit.source.lstrip())
+        if not reason and not spacing and (word_start, edit.end) in weak_positions:
+            reason = 'weak_edit_position'
+        if not reason and not spacing:
+            gain = score_change(current, candidate, start, len(edit.source), len(edit.target))
+            if gain is None:
+                reason = 'unscorable_context'
+            elif gain <= 0:
+                reason = 'no_context_gain'
+        decision = reason or ('hyphen_spacing' if spacing else 'context_gain')
+        decisions.append(dict(start=edit.start, end=edit.end, accepted=not reason,
+                              reason=decision, context_gain=gain))
+        if reason:
+            rejected.append(dict(record, reason=reason, context_gain=gain))
+        else:
+            accepted.append(edit)
+            current = candidate
+    return dict(selective_prediction=current, accepted_edits=[asdict(e) for e in accepted], edit_decisions=decisions,
+                rejected_edits=rejected, selective_fallback='all_edits_rejected' if rejected and not accepted else None)
+
+
+def _context_gain(model, tokenizer, ids, guidance, before, after, start, old_size, new_size):
+    """Difference in P3 mean token NLL over the edited span and its right neighbor."""
+    import torch
+    from torch.nn import functional as F
+
+    encoded = tokenizer([before, after], padding=True, return_tensors='pt', return_offsets_mapping=True)
+    targets = encoded['input_ids'].to(ids.device)
+    if ids.numel() + targets.size(1) > model.config.max_positions:
+        return None
+    active = encoded['attention_mask'].bool().to(ids.device)
+    focus = torch.zeros_like(encoded['attention_mask'], dtype=torch.bool)
+    for i, (text, size) in enumerate(((before, old_size), (after, new_size))):
+        stop = start + size
+        neighbor = re.match(r'\s*\S+', text[stop:])
+        if neighbor:
+            stop += neighbor.end()
+        else:
+            focus[i, int(encoded['attention_mask'][i].sum()) - 1] = True
+        left, right = encoded['offset_mapping'][i].unbind(1)
+        focus[i] |= (left < stop) & (right > start) & (left < right)
+    if not focus.any(dim=1).all():
+        return None
+    inputs = ids.unsqueeze(0).expand(2, -1)
+    output = model(input_ids=inputs, attention_mask=torch.ones_like(inputs), depth='medium',
+                   labels=targets.masked_fill(~active, -100),
+                   word_guidance=None if guidance is None else guidance.unsqueeze(0).expand(2, *guidance.shape))
+    logits = output.logits[:, ids.numel() - 1:-1].float()
+    losses = F.cross_entropy(logits.transpose(1, 2), targets, reduction='none')
+    focus = focus.to(ids.device)
+    means = losses.masked_fill(~focus, 0.).sum(1) / focus.sum(1)
+    return (means[0] - means[1]).item() if torch.isfinite(means).all() else None
+
+
+def add_selective_predictions(model, tokenizer, sources, inputs, results):
+    """Use only the source tensors and decoded programs, even during labeled evaluation."""
+    from functools import partial
+
+    guidance = inputs.get('word_guidance')
+    for i, (source, (row, _)) in enumerate(zip(sources, results, strict=True)):
+        mask = inputs['attention_mask'][i].bool()
+        guide = None if guidance is None else guidance[i, mask]
+        weak = ()
+        if guide is not None and row['edits']:
+            offsets = tokenizer(source, return_offsets_mapping=True)['offset_mapping']
+            # Last source stage, final channel: the unexpanded edit probability.
+            weak = _weak_positions(source, offsets, guide[:, -1, -1].tolist())
+        score = partial(_context_gain, model, tokenizer, inputs['input_ids'][i, mask], guide)
+        row.update(select_edits(source, row, score, weak))
+
+
 def _eligible_retry(source, row):
     text = row['guarded_prediction']
     if row['fallback'] or same_alphanumeric_text(source, text):
@@ -307,7 +443,7 @@ def _generate_once(model, tokenizer, sources, inputs, max_new_tokens, *, depth, 
 
 
 def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *, span_copy_scale=1.,
-                   span_local_copy=False, span_retry=None, rewrite_level=None):
+                   span_local_copy=False, span_retry=None, rewrite_level=None, selective_edits=False):
     import torch
 
     from .joint_words import checkpoint_word_task
@@ -319,6 +455,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
     config = model.config
     model.validate_span_copy_scale(span_copy_scale)
     depth = model.sentence_depths[-1] if depth is None else depth
+    if selective_edits and (not config.edit_context or depth != 'deep'):
+        raise ValueError('selective-edits requires a final edit-context checkpoint')
     span_retry = resolve_span_retry(config, span_retry, shallow=depth == 'shallow')
     rewrite_level = resolve_rewrite_level(config, rewrite_level, shallow=depth == 'shallow')
     if span_local_copy and (depth != 'deep' or not config.span_boundary_pointer):
@@ -361,6 +499,8 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
         (generated, tokens), = generate_predictions(model, tokenizer, [text], model_inputs, budget, depth=depth,
                                                     span_copy_scale=span_copy_scale, span_local_copy=span_local_copy,
                                                     span_retry=span_retry)
+        if selective_edits:
+            add_selective_predictions(model, tokenizer, [text], model_inputs, [(generated, tokens)])
     candidate = generated['prediction'] if config.span_edits else generated['prediction'].strip()
     if config.span_edits:
         fallback = generated['fallback']
@@ -390,6 +530,13 @@ def rewrite_neural(text, depth, checkpoint, device=None, max_new_tokens=None, *,
         if span_retry:
             result.update({key: generated[key] for key in ('greedy_guarded_prediction', 'greedy_edit_status',
                                                            'greedy_fallback', 'retry_start_rank')})
+    if selective_edits:
+        result.update(raw_prediction=candidate, guarded_prediction=generated['guarded_prediction'],
+                      guarded_fallback=fallback, fallback=generated['selective_fallback'],
+                      prediction=generated['selective_prediction'], edits=generated['accepted_edits'],
+                      rejected_edits=generated['rejected_edits'], edit_decisions=generated['edit_decisions'],
+                      raw_edit_status=generated['edit_status'],
+                      edit_status='edited' if generated['accepted_edits'] else 'retain')
     return result
 
 
@@ -411,6 +558,7 @@ def main(argv=None):
     parser.add_argument('--span-retry', action=argparse.BooleanOptionalAction,
                         help='Try other starts for near copies (default on for localization without rewrite control)')
     parser.add_argument('--rewrite-level', choices=REWRITE_LEVELS, help='Requested lexical change for controlled P4')
+    parser.add_argument('--selective-edits', action='store_true', help='Review individual edits with P3 context scores')
     args = parser.parse_args(argv)
     if not args.text.strip():
         parser.error('--text must contain a sentence')
@@ -426,6 +574,8 @@ def main(argv=None):
         parser.error('--span-retry requires a span-edit checkpoint')
     if args.lexical_model and args.rewrite_level:
         parser.error('--rewrite-level requires a controlled neural checkpoint')
+    if args.lexical_model and args.selective_edits:
+        parser.error('--selective-edits requires a neural edit-context checkpoint')
 
     try:
         if args.lexical_model:
@@ -436,7 +586,7 @@ def main(argv=None):
             result = rewrite_neural(args.text, args.depth, args.checkpoint,
                                     args.device, args.max_new_tokens, span_copy_scale=args.span_copy_scale,
                                     span_local_copy=args.span_local_copy, span_retry=args.span_retry,
-                                    rewrite_level=args.rewrite_level)
+                                    rewrite_level=args.rewrite_level, selective_edits=args.selective_edits)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, ensure_ascii=True))

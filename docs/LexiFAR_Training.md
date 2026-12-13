@@ -2,6 +2,42 @@
 
 Run the commands in PowerShell from an installed checkout with the prepared v4 corpus. Adjust `P:\MLProject` if your checkout is elsewhere. [Environment setup](Environment_Setup.md) · [Prepare v4](Dataset_Card.md#public-revision-corpus-v4)
 
+## Reproduce the final report
+
+Use the selected checkpoint in `runs/six_layer_joint_v11_v4_edit_context`. Weights stay outside Git. With the original v4 data, run the following from the project root. Each evaluation checks the checkpoint and split hashes and creates a fresh `evaluation/final-SPLIT-*` directory. The report uses the guarded output of step 200 with extended decoding, a 194-token budget, batch size 8 and no retries.
+
+```powershell
+& {
+    $python = '.\.venv\Scripts\python.exe'
+    & $python -m unittest discover -s tests -v
+    if ($LASTEXITCODE -ne 0) { throw 'Regression checks failed.' }
+    & $python scripts/evaluate_final.py --split validation
+    if ($LASTEXITCODE -ne 0) { throw 'Validation failed.' }
+}
+```
+
+With a separate checkpoint copy and no prepared v4 data, download the pinned [TETRA release](https://github.com/chemicaltree/tetra/tree/054ba8b308b7ed5a3a2aca9619427bc8f8fbd405) instead. The evaluation command reconstructs only the requested split in temporary storage with the supplied tokenizer and verifies its bytes against the frozen v4 fingerprint. It leaves the published corpus intact.
+
+```powershell
+& {
+    New-Item -ItemType Directory -Path '.cache' -Force | Out-Null
+    $zip = '.cache/tetra-054ba8b.zip'
+    if (-not (Test-Path -LiteralPath $zip)) {
+        Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -OutFile $zip -Uri 'https://codeload.github.com/chemicaltree/tetra/zip/054ba8b308b7ed5a3a2aca9619427bc8f8fbd405'
+    }
+    & '.\.venv\Scripts\python.exe' scripts/evaluate_final.py --split validation --tetra $zip
+    if ($LASTEXITCODE -ne 0) { throw 'Validation failed.' }
+}
+```
+
+Compare `guarded_rewrite` and `selective_rewrite` in `metrics.json`. Inspect the corresponding CSV columns and the rejected edits in `predictions.jsonl`. Check exact matches, deletion counts, copy rates and the sentences themselves. The existing validation log shows 31 guarded copies, 12 range hits, one exact hit and 77 extra edits. No test score or selective score has been recorded for this checkpoint. After freezing the protocol, use the same evaluation command with `--split test`. The 460 test pairs were inspected in earlier work, so report this as a diagnostic.
+
+### Optional per-edit review
+
+Both `academic_rewriter.rewrite` and `academic_rewriter.test` accept `--selective-edits` for edit-context checkpoints. The evaluator keeps raw, guarded and selective outputs. Single-sentence generation returns the selective sentence in `prediction` when requested. A complete program can contribute valid edits even if another edit triggered a sentence fallback. Invalid or incomplete programs are never partially applied.
+
+Review proceeds in source order. Each candidate must pass the protection and grammar checks in combination with earlier retained edits. Deletion is limited to articles or consecutive duplicates with exceptions for plausible repetition. Other checks reject content replaced solely by function words, unsupported phrase changes, word fragments and newly introduced slashes. A hyphen exchanged for an internal space may pass directly. For other single-word spans with word guidance, a positive P3 edit probability below both adjacent words triggers rejection. The comparison uses the maximum undilated probability within each word. For remaining changes, P3 predicts both continuations given the original source. The `edit_decisions` field in the JSON output records the reason and any measured context gain. The edit must reduce mean token negative log likelihood over the affected text and the next word or sentence end. This comparison uses no reference and adds no parameters. It can favor common words, increase copying and reject valid paraphrases. Evaluate it separately from the reported results.
+
 ## Evaluate edit context
 
 The [edit context trial](LexiFAR_Architecture.md#edit-context-experiment) fine-tunes the completed v10 checkpoint in a separate directory. Keep the existing v10 results intact. The following pilot uses 300 updates, learning rate 0.00002 and the same sampling, seed and extended decoding for the comparison. Run these commands manually.
@@ -11,7 +47,7 @@ The [edit context trial](LexiFAR_Architecture.md#edit-context-experiment) fine-t
     Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
     $python = '.\.venv\Scripts\python.exe'
     $parent = 'runs/six_layer_joint_v10_v4_rewrite_control'
-    $trial = 'runs/six_layer_joint_v11_v4_edit_context'
+    $trial = 'runs/six_layer_joint_v11_v4_edit_context_replication'
     & $python -m unittest discover -s tests -v
     if ($LASTEXITCODE -ne 0) { throw 'Regression checks failed.' }
     & $python scripts/train_six_layer.py --init-checkpoint $parent --edit-context `

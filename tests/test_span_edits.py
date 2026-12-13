@@ -12,7 +12,8 @@ import torch
 
 from academic_rewriter.joint_words import word_replacements
 from academic_rewriter.lexical import LexicalEdit
-from academic_rewriter.rewrite import (context_error, generate_predictions, load_checkpoint, resolve_rewrite_level, resolve_span_retry, rewrite_neural,
+from academic_rewriter.rewrite import (_context_gain, _weak_positions, context_error, generate_predictions, load_checkpoint,
+                                       resolve_rewrite_level, resolve_span_retry, rewrite_neural, select_edits,
                                        span_fact_error, span_quality_error)
 from academic_rewriter.run import _prepare_batch, build_subword_tokenizer, parser, read_rows, rewrite_batches, run, validation_rank
 from academic_rewriter.six_layer import SixLayerConfig, SixLayerRewriter, SourceCopyHead
@@ -21,7 +22,8 @@ from academic_rewriter.span_edits import (EditProgramDecoder, _CLOSE_COPIED_SPAN
                                           span_boundary_anchors, span_copy_negatives, span_payload_copy_mask,
                                           span_payload_weights, rewrite_level_id, context_weights,
                                           boundary_and_deletion_loss)
-from academic_rewriter.test import parser as evaluation_parser, run as evaluate_checkpoint, sentence_metrics
+from academic_rewriter.test import (evaluation_output_path, parser as evaluation_parser, run as evaluate_checkpoint,
+                                    sentence_metrics)
 
 
 WORDS = [dict(source='We get access.', target='We gain access.', synthetic=True, split='train')]
@@ -38,6 +40,80 @@ def config_for(tokenizer, *, span_edits=True, span_boundary_pointer=False, span_
 
 
 class SpanEditTests(unittest.TestCase):
+    def test_location_uses_original_word_offsets_and_ignores_special_tokens(self):
+        source = 'We get results.'
+        offsets = [(0, 0), (0, 2), (2, 4), (4, 6), (6, 15), (0, 0)]
+        weak = _weak_positions(source, offsets, [0., .6, .2, .1, .4, 0.])
+        self.assertEqual(weak, {(3, 6)})
+        row = dict(fallback=None, edits=[dict(start=2, end=6, source=' get', target=' obtain')])
+        result = select_edits(source, row, self.fail, weak)
+        self.assertEqual(result['rejected_edits'][0]['reason'], 'weak_edit_position')
+        self.assertFalse(_weak_positions(source, offsets, [0., .6, .4, .1, .4, 0.]))
+
+    def test_selective_keeps_independent_typography_and_preserves_raw_metrics(self):
+        source = 'A tweet uses fully-connected layers.'
+        reference = 'A tweet uses fully connected layers.'
+        raw = 'A twent to uses fully connected layers.'
+        row = dict(source=source, reference=reference, prediction=raw, guarded_prediction=raw, fallback=None,
+                   edits=[dict(start=1, end=7, source=' tweet', target=' twent to'),
+                          dict(start=12, end=28, source=' fully-connected', target=' fully connected')],
+                   generation_limit_reached=False, input_truncated=False, target_truncated=False)
+        row.update(select_edits(source, row, self.fail))
+        self.assertEqual(row['selective_prediction'], reference)
+        self.assertEqual(row['rejected_edits'][0]['reason'], 'unanchored_phrase')
+        metrics = sentence_metrics([row], 'deep', 0.)
+        self.assertEqual(metrics['guarded_rewrite']['exact_edits']['extra'], 1)
+        self.assertEqual(metrics['selective_rewrite']['exact_edits']['extra'], 0)
+        self.assertEqual(metrics['selective_rewrite']['accepted_count'], 1)
+        args = evaluation_parser().parse_args(['--checkpoint', 'tmp', '--selective-edits'])
+        self.assertEqual(evaluation_output_path(args).name, 'test-192-selective')
+
+    def test_selective_deletion_and_grammar_checks_precede_scoring(self):
+        for source, old, new in [('We collect data.', ' collect', ''), ('We collect data.', ' collect', ' /'),
+                                 ('A promising extension of X.', ' extension', ' the'),
+                                 ('Results for 32 cases.', ' 32', ' 12'), ('It may work.', ' may', ' must'),
+                                 ('We use data.', ' data.', ' the of')]:
+            i = source.index(old)
+            row = dict(fallback=None, edits=[dict(start=i, end=i + len(old), source=old, target=new)])
+            self.assertEqual(select_edits(source, row, self.fail)['selective_prediction'], source)
+        row = dict(fallback=None, edits=[dict(start=6, end=10, source=' the', target='')])
+        source = 'We use the models.'
+        self.assertEqual(select_edits(source, row, lambda *_: 1.)['selective_prediction'], 'We use models.')
+        for gain in (None, 0., -1.):
+            self.assertEqual(select_edits(source, row, lambda *_: gain)['selective_prediction'], source)
+        row['fallback'] = 'no_end_token'
+        self.assertEqual(select_edits(source, row, self.fail)['accepted_edits'], [])
+
+    def test_selective_rechecks_combination_and_adjusts_offsets(self):
+        source = 'We get models.'
+        row = dict(fallback=None, edits=[dict(start=2, end=6, source=' get', target=' obtain'),
+                                        dict(start=6, end=6, source='', target=' the')])
+        positions = []
+        def score(before, after, start, old, new):
+            positions.append(start)
+            return 1.
+        self.assertEqual(select_edits(source, row, score)['selective_prediction'], 'We obtain the models.')
+        self.assertEqual(positions, [2, 9])
+        row['edits'][0]['target'] = ' the'
+        self.assertEqual(select_edits(source, row, score)['rejected_edits'][0]['reason'], 'lost_content')
+        row['edits'][0].update(source=' the', target=' a')
+        result = select_edits('We the models.', row, score)
+        self.assertEqual(result['rejected_edits'][0]['reason'], 'broken_word_context')
+
+    def test_context_gain_uses_p3_with_unequal_lengths_and_eos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tokenizer = build_subword_tokenizer(WORDS, Path(tmp))
+            config = replace(config_for(tokenizer, span_boundary_pointer=True, span_conditioned_payload=True),
+                             span_copy_contrast=True, span_localization=True, rewrite_control=True, edit_context=True)
+            model = SixLayerRewriter(config).eval()
+            source = 'We test a'
+            ids = tokenizer(source, return_tensors='pt')['input_ids'][0]
+            with torch.no_grad():
+                gain = _context_gain(model, tokenizer, ids, None, source, 'We test', 7, 2, 0)
+                reverse = _context_gain(model, tokenizer, ids, None, 'We test', source, 7, 0, 2)
+            self.assertTrue(math.isfinite(gain))
+            self.assertAlmostEqual(gain, -reverse, places=5)
+
     def test_edit_context_catches_new_gaps_without_banning_original_terms(self):
         for source, revised in [('More in text than here.', 'More in the than here.'),
                                 ('A promising extension of X.', 'A promising of X.'),

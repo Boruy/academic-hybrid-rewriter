@@ -41,7 +41,7 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 ## Train and test the latest model
 
-The final report uses [v10](docs/LexiFAR_Training.md#train-and-compare-rewrite-levels) at step 600 with extended rewriting and retries disabled. Of 93 validation sentences, 67 changed after guards. Twelve of 146 reference edits matched both boundaries and none matched the full replacement. The [v11 experiment](docs/LexiFAR_Training.md#evaluate-edit-context) adds supervision for location, deletion and grammatical context. It starts from v10 and writes to a separate directory. Its results are pending.
+The final report analyzes [v11 at step 200](docs/LexiFAR_Training.md#reproduce-the-final-report) against copying the input. On 93 TETRA validation sentences, the guarded decoder changed 62, matched 12 of 146 reference ranges and reproduced one complete edit. The test split has no recorded v11 score. The optional per-edit review uses the existing sentence predictor and reports its own results separately. Its effectiveness remains unmeasured.
 
 ### V9 localization baseline
 
