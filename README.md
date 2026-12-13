@@ -41,17 +41,9 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 ## Train and test the latest model
 
-The final report analyzes [v11 at step 200](docs/LexiFAR_Training.md#reproduce-the-final-report) against copying the input. On 93 TETRA validation sentences, the guarded decoder changed 62, matched 12 of 146 reference ranges and reproduced one complete edit. The test split has no recorded v11 score. The optional per-edit review uses the existing sentence predictor and reports its own results separately. Its effectiveness remains unmeasured.
+[Train v11](docs/LexiFAR_Training.md#train-v11) · [Validate and test v11](docs/LexiFAR_Training.md#test-v11)
 
-### V9 localization baseline
-
-Fine-tune with local boundary scoring, exact first-edit supervision and copy contrast. Select by guarded exact edit F0.5 on validation. [Regression and decoding checks](docs/LexiFAR_Training.md#check-the-existing-weights-first) · [Training command](docs/LexiFAR_Training.md#train-the-v9-localization-baseline) · [Test command](docs/LexiFAR_Training.md#test-the-selected-checkpoint)
-
-The localization checkpoint now [tries other edit starts for near copies](docs/LexiFAR_Training.md#compare-retries-with-greedy-decoding) in both sentence inference and evaluation. Existing weights work without retraining. The test command writes these files under `runs/six_layer_joint_v9_v4_span_localization/evaluation/test-194-retry/`.
-
-- `predictions.csv` aligns the source, human reference, raw prediction and guarded span rewrite. It uses UTF-8 with a BOM for Excel.
-- `predictions.jsonl` includes applied edits, exact-copy ranges, token lengths, truncation, `fact_error` and `quality_error`.
-- `metrics.json` records raw and guarded sentence metrics, edit diagnostics and a copy-input baseline.
+The final report uses the selected step 200 checkpoint. On 93 TETRA validation sentences, the guarded decoder changed 62, matched 12 of 146 reference ranges and reproduced one complete edit. The evaluation commands also report per-edit review separately.
 
 Open the [offline results viewer](docs/results/index.html) in a local browser and select the completed run directory. It reads the training and validation logs plus each pair of `evaluation/<group>/metrics.json` and `predictions.jsonl` files. Switch between evaluation groups, search by ID or sentence, and compare the source, human reference and raw prediction with word-level highlighting. The training view plots the 20-step moving average and the fused validation cross-entropy. The viewer skips evaluation files that predate the current completion record or weights.
 

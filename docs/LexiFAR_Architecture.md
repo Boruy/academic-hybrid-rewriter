@@ -34,7 +34,7 @@ The replacement decoder adds a learned focus vector to the aligned source subwor
 
 Each optimizer update uses a sentence batch and a sampled batch of single-source-word replacement examples derived from v4 sentence pairs. The detector learns KEEP for unchanged source positions and EDIT for replaced or deleted positions. One-source-word changes aligned to nonempty replacement text supply the replacement objective. The replacement cross-entropy uses teacher forcing over the payload and EOS. Insertions and multi-source-word operations are supervised through the sentence edit program.
 
-The default objective sums 0.5 times P3 reference-sentence CE, 0.5 times P4 edit-program CE, 0.25 times edit-detector BCE averaged over P1–P3, and 0.25 times replacement CE. P4 gives replacement and insertion payload tokens twice the weight of control and boundary tokens during training. The v9 localization recipe selects checkpoints using guarded validation edits. [Training command](LexiFAR_Training.md#train-the-v9-localization-baseline)
+The default objective sums 0.5 times P3 reference-sentence CE, 0.5 times P4 edit-program CE, 0.25 times edit-detector BCE averaged over P1–P3, and 0.25 times replacement CE. P4 gives replacement and insertion payload tokens twice the weight of control and boundary tokens during training. [Train v11](LexiFAR_Training.md#train-v11) with checkpoint selection by guarded validation range F0.5.
 
 ## Whole-word final edits
 
@@ -82,7 +82,7 @@ At the first divergence from an exact span copy, replace the previous penalty on
 
 ## Edit context experiment
 
-The [v11 trial](LexiFAR_Training.md#evaluate-edit-context) keeps the v10 parameters and six blocks. At every gold start and stop, an auxiliary cross-entropy compares the correct boundary with other legal boundaries. This separates location errors from the choice to emit text. The mean boundary loss has weight 0.5 within P4.
+The [v11 model](LexiFAR_Training.md#train-v11) keeps the v10 parameters and six blocks. At every gold start and stop, an auxiliary cross-entropy compares the correct boundary with other legal boundaries. This separates location errors from the choice to emit text. The mean boundary loss has weight 0.5 within P4.
 
 Immediately after the stop of a nonempty range, EOS or a new start would delete the range. A text token would begin its replacement. A second cross-entropy compares the log-summed scores for these two actions, with weight 0.25 within P4. Insertions and later payload tokens skip this decision. During decoding, when there is room for text and EOS, deletion is blocked if legal payload tokens collectively outweigh all closing actions. Otherwise the decoder keeps its greedy choice. The extra losses run during training only.
 
@@ -90,17 +90,17 @@ P3 gives double weight to changed target words and the first following word, inc
 
 ## Inference and evaluation
 
-V10 defaults to `lexical` and v11 to `extended`. Both use single-pass decoding and guard against changed counts of common modal verbs. Explicit `--span-retry` keeps the requested level across attempts. The [validation protocol](LexiFAR_Training.md#train-and-compare-rewrite-levels) reports changes in lexical overlap and exact reference matches separately.
+V10 defaults to `lexical` and v11 to `extended`. Both use single-pass decoding and guard against changed counts of common modal verbs. Explicit `--span-retry` keeps the requested level across attempts. The [validation protocol](LexiFAR_Training.md#test-v11) reports changes in lexical overlap and exact reference matches separately.
 
 V9 checkpoints record their open-vocabulary mode, stage layout, boundary pointer and span-conditioning settings in `six_layer_config.json`. Span-conditioned checkpoints use local copying automatically. The decoder still conditions on the full source prefix.
 
 Each program passes through the same guards. A failed program, changed protected expression or detected corruption produces the source and a fallback reason. Checks cover author–year citations, numeric compounds, identifiers with trailing plus signs, negated terms, new word repetition, split capitalized words, unmatched delimiters and introduced Unicode replacement characters.
 
-With [retries](LexiFAR_Training.md#compare-retries-with-greedy-decoding), compare the guarded greedy result and source after case folding and removing non-alphanumeric characters. If equal, try up to three other legal first boundaries in descending score order. Start at rank one after immediate EOS or rank two after a greedy edit. The total legal start probability must exceed EOS and each attempted start must have at least one tenth of the best start's probability. Complete each program greedily. Select the first guarded candidate that changes the normalized text, increases the count of at least one word containing a letter, and preserves counts of common modal verbs. Otherwise keep the original result. These heuristics cannot establish semantic equivalence.
+With retries, compare the guarded greedy result and source after case folding and removing non-alphanumeric characters. If equal, try up to three other legal first boundaries in descending score order. Start at rank one after immediate EOS or rank two after a greedy edit. The total legal start probability must exceed EOS and each attempted start must have at least one tenth of the best start's probability. Complete each program greedily. Select the first guarded candidate that changes the normalized text, increases the count of at least one word containing a letter, and preserves counts of common modal verbs. Otherwise keep the original result. These heuristics cannot establish semantic equivalence.
 
 The selected program supplies the raw and guarded outputs, edits and token counts. JSONL also records the initial `greedy_guarded_prediction`, `greedy_edit_status`, `greedy_fallback` and the one-based `retry_start_rank` (null when the original decision survives).
 
-CSV and JSONL align the raw prediction and guarded output with the source and reference. JSONL records `copied_spans` as character ranges for attempted edits that reproduce their source text exactly. It also includes token and edit diagnostics with `fact_error` and `quality_error`. `metrics.json` reports raw and guarded sentence metrics, reference edit counts and the copy-input baseline. [Full test command](LexiFAR_Training.md#test-the-selected-checkpoint)
+CSV and JSONL align the raw prediction and guarded output with the source and reference. JSONL records `copied_spans` as character ranges for attempted edits that reproduce their source text exactly. It also includes token and edit diagnostics with `fact_error` and `quality_error`. `metrics.json` reports raw and guarded sentence metrics, reference edit counts and the copy-input baseline. [Full test command](LexiFAR_Training.md#test-v11)
 
 Independent word audits use separately reviewed real examples to measure focused replacement accuracy, unnecessary edit rate and exact sentence accuracy.
 
