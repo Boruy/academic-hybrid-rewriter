@@ -1,5 +1,5 @@
 # CS 1675 final presentation
 
-The current [Slidev deck and presentation instructions](LexiFAR_Slidev/README.md) include the interactive six-layer forward pass and worked tensor examples.
+The [five-minute v11 presentation](LexiFAR_Slidev/README.md) includes a zoomable model diagram, four interactive computations, checkpoint selection, a validation example and the 460-pair diagnostic test. The nine slides include timed speaker notes in the source.
 
 The PowerShell launch block targets the deck directory directly. [Present from source](LexiFAR_Slidev/README.md#present-from-source)

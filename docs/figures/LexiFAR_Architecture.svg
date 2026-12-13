@@ -471,6 +471,6 @@
     <path class="flow" d="M1401 1014H1436"/>
     <rect x="1438" y="981" width="436" height="66" rx="4" fill="#f6f6f5" class="box" stroke-dasharray="8 4"/>
     <text x="1656" y="1007" class="node-label mid" font-weight="700">Selective rewrite</text>
-    <text x="1656" y="1031" class="reading mid">Separate evaluation pending</text>
+    <text x="1656" y="1031" class="reading mid">Keep only accepted edits</text>
   </g>
 </svg>

@@ -1,0 +1,476 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="diagram-title diagram-description">
+  <title id="diagram-title">LexiFAR v11 architecture and whole-word editing</title>
+  <desc id="diagram-description">Two tanh RNNs, two Transformers and two Mamba blocks form four stages.
+    A shared binary word detector guides the next stage. A focused decoder learns word replacement.
+    P3 predicts reference sentences with extra weight on edits and right context. P4 combines all four
+    projections, predicts source spans and chooses text or deletion. The reported sentence guard and
+    optional per-edit review are separate outputs of the same complete program.</desc>
+  <defs>
+    <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="8.3" refY="4" orient="auto" viewBox="0 0 9 8">
+      <path d="M0 0.5 8.5 4 0 7.5Z" fill="#161d28"/>
+    </marker>
+    <marker id="arrow-back" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="0.7" refY="4" orient="auto" viewBox="0 0 9 8">
+      <path d="M8.5 0.5 0 4 8.5 7.5Z" fill="#161d28"/>
+    </marker>
+    <marker id="arrow-purple" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="7" refX="7.6" refY="3.5" orient="auto" viewBox="0 0 8 7">
+      <path d="M0 0.4 7.8 3.5 0 6.6Z" fill="#743d9d"/>
+    </marker>
+    <marker id="arrow-gray" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="8.3" refY="4" orient="auto" viewBox="0 0 9 8">
+      <path d="M0 0.5 8.5 4 0 7.5Z" fill="#6d7580"/>
+    </marker>
+    <g id="multiply">
+      <circle r="9" fill="#fafafa" stroke="#1b3150" stroke-width="2"/>
+      <circle r="3" fill="#1b3150"/>
+    </g>
+    <g id="addition">
+      <circle r="9" fill="#fafafa" stroke="#1b3150" stroke-width="2"/>
+      <path d="M-4.5 0H4.5M0 -4.5V4.5" fill="none" stroke="#1b3150" stroke-width="1.9"/>
+    </g>
+    <g id="concatenation">
+      <circle r="10" fill="#fafafa" stroke="#1b3150" stroke-width="2"/>
+      <text y="5" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="14" fill="#1b3150">C</text>
+    </g>
+    <g id="stage-arrow">
+      <path d="M-4.2 -10H4.2V0H10L0 10.4 -10 0H-4.2Z" fill="#ffebbb" stroke="#1b3150" stroke-width="1.7"/>
+    </g>
+    <g id="feature-sheet" stroke="#7337a6" stroke-width="2.4" stroke-linejoin="miter">
+      <path d="M0 -20 11 -31H19L8 -20Z" fill="#eadbf5"/>
+      <path d="M8 -20 19 -31V16L8 27Z" fill="#bc9cd5"/>
+      <path d="M0 -20H8V27H0Z" fill="#f1e7f6"/>
+    </g>
+    <g id="projection-box">
+      <rect x="0" y="-23" width="124" height="46" fill="#fff1cd" stroke="#21364e" stroke-width="1.7"/>
+      <text x="62" y="7" class="projection mid">MidFPred</text>
+    </g>
+    <g id="word-head-box">
+      <rect x="2" y="-21" width="190" height="46" fill="#293b50" opacity=".16"/>
+      <rect x="0" y="-23" width="190" height="46" fill="#edbaa2" stroke="#21364e" stroke-width="1.75"/>
+      <rect x="2.5" y="-20.5" width="185" height="41" fill="none" stroke="#fff0d1" stroke-width="1"/>
+      <text x="95" y="7" class="node-label mid">KEEP / EDIT head</text>
+    </g>
+    <g id="build-guide-box">
+      <rect x="2" y="-14" width="190" height="32" fill="#293b50" opacity=".21"/>
+      <rect x="0" y="-16" width="190" height="32" fill="#f6c7c9" stroke="#253952" stroke-width="1.7"/>
+      <rect x="2" y="-14" width="186" height="28" fill="none" stroke="#e9d9d6" stroke-width=".8"/>
+      <text x="95" y="6" class="guide-label mid">Build position guide</text>
+    </g>
+  </defs>
+  <style>
+    text { fill:#141a20; font-family:"Times New Roman",Times,serif; }
+    .mid { text-anchor:middle; }
+    .end { text-anchor:end; }
+    .section { font-size:21px; }
+    .node-label,.projection,.op-label,.stage-label,.group-label,.source-label { font-family:Arial,"Liberation Sans",sans-serif; }
+    .node-label { font-size:20px; }
+    .projection { font-size:20px; fill:#af4e1e; }
+    .op-label { font-size:17px; }
+    .stage-label { font-size:18px; }
+    .group-label { font-size:20px; }
+    .guide-label,.detail-label { font-size:19px; }
+    .reading { font-size:18px; }
+    .math { font-size:19px; font-style:italic; }
+    .prediction { font-size:30px; font-style:italic; }
+    .super-label { font-size:18px; font-style:italic; }
+    .truth { font-size:20px; }
+    .note { font-size:17px; fill:#414851; }
+    .feature-label { font-size:23px; font-style:italic; fill:#593378; }
+    .panel { fill:#f5f5f4; stroke:#171b22; stroke-width:2.8; stroke-dasharray:16 8; }
+    .warm-panel { fill:#f5f5f4; stroke:#e6dfbc; stroke-width:2.6; stroke-dasharray:17 7; }
+    .box { stroke:#21364e; stroke-width:1.65; }
+    .wire,.flow,.supervision,.fusion-wire,.gray-flow { fill:none; stroke:#161d28; stroke-width:1.85; stroke-linejoin:round; }
+    .flow { marker-end:url(#arrow); }
+    .supervision { marker-start:url(#arrow-back); marker-end:url(#arrow); }
+    .fusion-wire { stroke:#743d9d; stroke-width:2; marker-end:url(#arrow-purple); }
+    .gray-flow { stroke:#6d7580; stroke-width:2.4; marker-end:url(#arrow-gray); }
+    .bridge { fill:none; stroke:#f5f5f4; stroke-width:7.5; }
+    .junction { fill:#161d28; }
+  </style>
+  <rect width="1920" height="1080" fill="#fff"/>
+  <g aria-label="Panel frames">
+    <rect class="warm-panel" x="12" y="14" width="270" height="810"/>
+    <rect class="panel" x="298" y="14" width="438" height="202"/>
+    <rect class="panel" x="748" y="14" width="246" height="202"/>
+    <rect class="panel" x="1006" y="14" width="296" height="202"/>
+    <rect class="panel" x="1314" y="14" width="594" height="202"/>
+    <rect class="warm-panel" x="298" y="229" width="1114" height="595"/>
+    <rect class="panel" x="1426" y="229" width="482" height="595"/>
+    <rect class="warm-panel" x="12" y="846" width="1896" height="218"/>
+  </g>
+  <g id="mamba-mixer" aria-label="Mamba mixer with a selective state-space path and a SiLU gate">
+    <text x="314" y="42" class="section">Mamba mixer</text>
+    <path class="flow" d="M315 125H347"/>
+    <path class="wire" d="M380 125H401M401 83V165"/>
+    <path class="flow" d="M401 83H424"/>
+    <path class="flow" d="M401 165H484"/>
+    <path class="flow" d="M459 83H483"/>
+    <path class="flow" d="M517 83H539"/>
+    <path class="flow" d="M573 83H607V114"/>
+    <path class="flow" d="M518 165H607V136"/>
+    <path class="flow" d="M618 125H641"/>
+    <path class="flow" d="M678 125H718"/>
+    <circle class="junction" cx="401" cy="125" r="2.6"/>
+    <rect x="348" y="84" width="32" height="82" fill="#bfd5ec"/>
+    <text class="op-label mid" transform="translate(364 125) rotate(-90)" dy="5.5">Linear</text>
+    <rect x="426" y="50" width="33" height="66" fill="#c9dfb1"/>
+    <text class="op-label mid" transform="translate(442.5 83) rotate(-90)" dy="5.5">Conv1D</text>
+    <rect x="485" y="50" width="32" height="66" fill="#ffe7a0"/>
+    <text class="op-label mid" transform="translate(501 83) rotate(-90)" dy="5.5">SiLU</text>
+    <rect x="541" y="50" width="32" height="66" fill="#eb9148"/>
+    <text class="op-label mid" transform="translate(557 83) rotate(-90)" dy="5.5">SSM</text>
+    <rect x="485" y="137" width="32" height="56" fill="#ffe7a0"/>
+    <text class="op-label mid" transform="translate(501 165) rotate(-90)" dy="5.5">SiLU</text>
+    <rect x="644" y="84" width="34" height="82" fill="#bfd5ec"/>
+    <text class="op-label mid" transform="translate(661 125) rotate(-90)" dy="5.5">Linear</text>
+    <use xlink:href="#multiply" transform="translate(607 125)"/>
+  </g>
+  <g id="midfpred-detail" aria-label="Residual MidFPred projection">
+    <text x="763" y="42" class="section">MidFPred</text>
+    <path class="flow" d="M760 114H788"/>
+    <path class="flow" d="M822 114H841"/>
+    <path class="flow" d="M875 114H894"/>
+    <path class="flow" d="M928 114H945"/>
+    <path class="flow" d="M967 114H986"/>
+    <path class="flow" d="M775 114V176H956V126"/>
+    <circle class="junction" cx="775" cy="114" r="2.5"/>
+    <rect x="790" y="77" width="32" height="74" fill="#bfd5ec"/>
+    <text class="op-label mid" transform="translate(806 114) rotate(-90)" dy="5.5">Linear</text>
+    <rect x="843" y="77" width="32" height="74" fill="#c9dfb1"/>
+    <text class="op-label mid" transform="translate(859 114) rotate(-90)" dy="5.5">GELU</text>
+    <rect x="896" y="77" width="32" height="74" fill="#bfd5ec"/>
+    <text class="op-label mid" transform="translate(912 114) rotate(-90)" dy="5.5">Linear</text>
+    <use xlink:href="#addition" transform="translate(956 114)"/>
+  </g>
+  <g id="boundary-detail" aria-label="Boundary weight from source-aligned edit probability">
+    <text x="1021" y="42" class="section">Boundary weight</text>
+    <text x="1024" y="123" class="math">m</text>
+    <path class="wire" d="M1042 116H1059M1059 82V153"/>
+    <path class="flow" d="M1059 82H1080"/>
+    <path class="flow" d="M1059 153H1080"/>
+    <path class="flow" d="M1118 82H1150V105"/>
+    <path class="flow" d="M1118 153H1150V127"/>
+    <path class="flow" d="M1161 116H1180"/>
+    <path class="flow" d="M1048 116V181H1212V139"/>
+    <path class="flow" d="M1243 116H1270"/>
+    <circle class="junction" cx="1048" cy="116" r="2.5"/>
+    <rect x="1082" y="52" width="36" height="61" fill="#f6c7c9"/>
+    <text class="op-label mid" transform="translate(1100 82.5) rotate(-90)" dy="5.5">Max₃</text>
+    <rect x="1082" y="124" width="36" height="58" fill="#f6c7c9"/>
+    <text class="op-label mid" transform="translate(1100 153) rotate(-90)" dy="5.5">Min₃</text>
+    <circle cx="1150" cy="116" r="9" fill="#fafafa" stroke="#1b3150" stroke-width="1.7"/>
+    <path d="M1145 116H1155" class="wire"/>
+    <rect x="1182" y="97" width="61" height="38" rx="0" fill="#e1dedc" class="box"/>
+    <text x="1212.5" y="122" class="detail-label mid">max</text>
+    <text x="1275" y="122" class="math">g</text>
+    <text x="1154" y="202" class="reading mid">m = aligned edit probability</text>
+  </g>
+  <g id="notation" aria-label="Diagram notation">
+    <text x="1331" y="42" class="section">Notation</text>
+    <use xlink:href="#concatenation" transform="translate(1352 80)"/>
+    <use xlink:href="#multiply" transform="translate(1352 130)"/>
+    <use xlink:href="#addition" transform="translate(1352 179)"/>
+    <use xlink:href="#stage-arrow" transform="translate(1638 80)"/>
+    <text x="1376" y="87" font-size="24">Concatenation</text>
+    <text x="1376" y="137" font-size="24">Multiplication</text>
+    <text x="1376" y="186" font-size="24">Addition</text>
+    <text x="1665" y="87" font-size="24">Next stage</text>
+    <text x="1638" y="137" class="prediction mid">Pᵢ</text>
+    <text x="1665" y="137" font-size="24">Prediction</text>
+    <path class="supervision" d="M1621 179H1653"/>
+    <text x="1665" y="186" font-size="24">Supervision</text>
+  </g>
+  <g id="backbone" aria-label="Six-layer sequence backbone">
+    <text x="147" y="48" class="mid" font-size="32" font-weight="700">LexiFAR v11</text>
+    <rect x="38" y="64" width="218" height="85" fill="#242c35" stroke="#9b9da0" stroke-width="4"/>
+    <text x="147" y="84" class="source-label mid" font-size="16" style="fill:#e2e5e5">Source sentence</text>
+    <text x="147" y="111" class="mid" font-size="23" style="fill:#fff">We <tspan font-style="italic" fill="#ffdda0">get</tspan> access</text>
+    <text x="147" y="136" class="mid" font-size="23" style="fill:#fff">to the records.</text>
+    <path class="gray-flow" d="M147 151V174"/>
+    <rect x="45" y="177" width="204" height="49" rx="5" fill="#f9f9f8" stroke="#8e9496" stroke-width="2.7"/>
+    <text x="147" y="198" class="detail-label mid">BPE + embeddings</text>
+    <text x="147" y="216" class="mid" font-size="16">Token · position · segment</text>
+    <path class="gray-flow" d="M147 257V266"/>
+    <rect class="box" x="45" y="234" width="204" height="23" fill="#fff1cd"/>
+    <text x="147" y="251" class="mid" font-size="17">+ level on P₄ target</text>
+    <rect x="39" y="270" width="220" height="48" fill="#283c50" opacity=".18"/>
+    <rect x="37" y="268" width="220" height="48" rx="0" fill="#edbaa2" class="box"/>
+    <rect x="39.5" y="270.5" width="215" height="43" fill="none" stroke="#fff3d5" stroke-width="1"/>
+    <text x="147" y="298" class="node-label mid">tanh RNN block</text>
+    <text x="247" y="307" class="reading end">×1</text>
+    <path class="gray-flow" d="M147 318V338"/>
+    <rect x="79" y="341" width="136" height="24" rx="0" fill="#f8d9d8" class="box"/>
+    <text x="147" y="359" class="reading mid">Fuse E₁</text>
+    <use xlink:href="#stage-arrow" transform="translate(147 378)"/>
+    <rect x="39" y="392" width="220" height="48" fill="#283c50" opacity=".18"/>
+    <rect x="37" y="390" width="220" height="48" rx="0" fill="#edbaa2" class="box"/>
+    <rect x="39.5" y="392.5" width="215" height="43" fill="none" stroke="#fff3d5" stroke-width="1"/>
+    <text x="147" y="420" class="node-label mid">tanh RNN block</text>
+    <text x="247" y="429" class="reading end">×1</text>
+    <path class="gray-flow" d="M147 440V458"/>
+    <rect x="79" y="461" width="136" height="24" rx="0" fill="#f8d9d8" class="box"/>
+    <text x="147" y="479" class="reading mid">Fuse E₂</text>
+    <use xlink:href="#stage-arrow" transform="translate(147 494)"/>
+  </g>
+  <g aria-label="Two Transformer blocks">
+    <rect x="39" y="506" width="220" height="96" fill="#293b50" opacity=".18"/>
+    <rect x="37" y="504" width="220" height="96" fill="#c7d9c3" class="box"/>
+    <rect x="39.5" y="506.5" width="215" height="91" fill="none" stroke="#f0ebc8"/>
+    <rect x="48" y="512" width="198" height="27" fill="#aabcae" stroke="#283d57" stroke-width="1.5" stroke-dasharray="8 4"/>
+    <rect x="48" y="543" width="198" height="27" fill="#aabcae" stroke="#283d57" stroke-width="1.5" stroke-dasharray="8 4"/>
+    <text x="147" y="532" class="detail-label mid">Causal self-attention</text>
+    <text x="147" y="563" class="detail-label mid">Feed-forward</text>
+    <text x="147" y="592" class="group-label mid">Transformer</text>
+    <text x="248" y="592" class="reading end">×2</text>
+  </g>
+  <g aria-label="Two Mamba blocks">
+    <rect x="39" y="661" width="220" height="96" fill="#293b50" opacity=".18"/>
+    <rect x="37" y="659" width="220" height="96" fill="#c7d9c3" class="box"/>
+    <rect x="39.5" y="661.5" width="215" height="91" fill="none" stroke="#f0ebc8"/>
+    <rect x="48" y="667" width="198" height="27" fill="#aabcae" stroke="#283d57" stroke-width="1.5" stroke-dasharray="8 4"/>
+    <rect x="48" y="698" width="198" height="27" fill="#aabcae" stroke="#283d57" stroke-width="1.5" stroke-dasharray="8 4"/>
+    <text x="147" y="687" class="detail-label mid">LayerNorm</text>
+    <text x="147" y="718" class="detail-label mid">Gated SSM mixer</text>
+    <text x="147" y="747" class="group-label mid">Mamba</text>
+    <text x="248" y="747" class="reading end">×2</text>
+  </g>
+  <g aria-label="Input to the Mamba stage">
+    <path class="gray-flow" d="M147 602V612"/>
+    <rect x="79" y="614" width="136" height="24" rx="0" fill="#f8d9d8" class="box"/>
+    <text x="147" y="632" class="reading mid">Fuse E₃</text>
+    <use xlink:href="#stage-arrow" transform="translate(147 649)"/>
+    <text x="147" y="792" class="note mid">T = token count · d = 192</text>
+  </g>
+  <g aria-label="Central stage panel headings">
+    <text x="314" y="255" class="section">Stage projections and feature fusion</text>
+    <text x="1394" y="254" class="note end" font-style="italic">Training supervision</text>
+  </g>
+  <!-- Each stage has a separate route into the per-token concatenation. -->
+  <g id="feature-fusion-routes" aria-label="Four independent projected features enter the concatenation">
+    <path id="fusion-f1" class="fusion-wire" d="M600 319V331H676V682H738"/>
+    <path id="fusion-f2" class="fusion-wire" d="M600 441V452H657V695H738"/>
+    <path id="fusion-f3" class="fusion-wire" d="M600 579V592H638V708H738"/>
+    <path id="fusion-f4" class="fusion-wire" d="M613 707H619V721H738"/>
+  </g>
+  <g id="stage-1" aria-label="Stage 1 projected features">
+    <path class="flow" d="M258 292H438"/>
+    <text x="350" y="284" class="math mid">H₁ (T × d)</text>
+    <text x="350" y="314" class="stage-label mid">Stage 1</text>
+    <use xlink:href="#projection-box" transform="translate(441 292)"/>
+    <path class="flow" d="M565 292H590"/>
+    <use xlink:href="#feature-sheet" transform="translate(592 292)"/>
+    <text x="585" y="327" class="feature-label end">F₁</text>
+    <path class="bridge" d="M623 292H690"/>
+    <path class="flow" d="M612 292H728"/>
+    <use xlink:href="#word-head-box" transform="translate(730 292)"/>
+    <path class="flow" d="M921 292H960"/>
+    <text x="982" y="301" class="prediction mid">P₁</text>
+    <path class="supervision" d="M1015 292H1171"/>
+    <text x="1093" y="284" class="super-label mid">Edit BCE</text>
+    <text x="1190" y="299" class="truth">KEEP / EDIT label</text>
+    <g id="e1" aria-label="Source-only word guide E1 feeds the next backbone stage">
+      <path class="flow" d="M982 308V353H923"/>
+      <use xlink:href="#build-guide-box" transform="translate(730 353)"/>
+      <path class="bridge" d="M623 353H690"/>
+      <path class="flow" d="M729 353H217"/>
+      <text x="708" y="345" class="math mid">E₁</text>
+    </g>
+  </g>
+  <g id="stage-2" aria-label="Stage 2 projected features">
+    <path class="flow" d="M258 414H438"/>
+    <text x="350" y="406" class="math mid">H₂ (T × d)</text>
+    <text x="350" y="436" class="stage-label mid">Stage 2</text>
+    <use xlink:href="#projection-box" transform="translate(441 414)"/>
+    <path class="flow" d="M565 414H590"/>
+    <use xlink:href="#feature-sheet" transform="translate(592 414)"/>
+    <text x="585" y="449" class="feature-label end">F₂</text>
+    <path class="bridge" d="M623 414H690"/>
+    <path class="flow" d="M612 414H728"/>
+    <use xlink:href="#word-head-box" transform="translate(730 414)"/>
+    <path class="flow" d="M921 414H960"/>
+    <text x="982" y="423" class="prediction mid">P₂</text>
+    <path class="supervision" d="M1015 414H1171"/>
+    <text x="1093" y="406" class="super-label mid">Edit BCE</text>
+    <text x="1190" y="421" class="truth">KEEP / EDIT label</text>
+    <g id="e2" aria-label="Source-only word guide E2 feeds the next backbone stage">
+      <path class="flow" d="M982 430V473H923"/>
+      <use xlink:href="#build-guide-box" transform="translate(730 473)"/>
+      <path class="bridge" d="M623 473H690"/>
+      <path class="flow" d="M729 473H217"/>
+      <text x="708" y="465" class="math mid">E₂</text>
+    </g>
+  </g>
+  <g id="stage-3" aria-label="Stage 3 projected features">
+    <path class="flow" d="M258 552H438"/>
+    <text x="350" y="544" class="math mid">H₃ (T × d)</text>
+    <text x="350" y="574" class="stage-label mid">Stage 3</text>
+    <use xlink:href="#projection-box" transform="translate(441 552)"/>
+    <path class="flow" d="M565 552H590"/>
+    <use xlink:href="#feature-sheet" transform="translate(592 552)"/>
+    <text x="585" y="587" class="feature-label end">F₃</text>
+    <path class="bridge" d="M623 552H690"/>
+    <path class="flow" d="M612 552H728"/>
+    <use xlink:href="#word-head-box" transform="translate(730 552)"/>
+    <path class="flow" d="M921 552H960"/>
+    <text x="982" y="561" class="prediction mid">P₃</text>
+    <path class="supervision" d="M1015 552H1171"/>
+    <text x="1093" y="544" class="super-label mid">Edit BCE</text>
+    <text x="1190" y="559" class="truth">KEEP / EDIT label</text>
+    <g id="e3" aria-label="Source-only word guide E3 feeds the next backbone stage">
+      <path class="flow" d="M982 568V626H923"/>
+      <use xlink:href="#build-guide-box" transform="translate(730 626)"/>
+      <path class="bridge" d="M623 626H690"/>
+      <path class="flow" d="M729 626H217"/>
+      <text x="708" y="618" class="math mid">E₃</text>
+    </g>
+    <circle class="junction" cx="709" cy="552" r="2.8"/>
+    <path class="flow" d="M709 552V510H728"/>
+    <rect x="730" y="495" width="190" height="30" rx="0" fill="#f3d3bf" class="box"/>
+    <text x="825" y="516" class="detail-label mid">Aux. sentence head</text>
+    <path class="flow" d="M921 510H952"/>
+    <text x="981" y="516" class="math mid">P₃<tspan baseline-shift="super" font-style="normal" font-size="12">aux</tspan></text>
+    <path class="supervision" d="M1015 510H1171"/>
+    <text x="1093" y="501" class="super-label mid">Weighted CE</text>
+    <text x="1190" y="517" class="truth">Reference tokens</text>
+    <g aria-label="Separate word replacement training with the first four blocks">
+      <rect class="box" x="1019" y="594" width="185" height="49" fill="#f3d3bf"/>
+      <text x="1111" y="614" class="detail-label mid">Focused decoder</text>
+      <text x="1111" y="634" class="note mid">Blocks 1–4</text>
+      <path class="supervision" d="M1213 619H1280"/>
+      <text x="1246" y="609" class="super-label mid">CE</text>
+      <text x="1341" y="615" class="detail-label mid">Word</text>
+      <text x="1341" y="636" class="detail-label mid">replacement</text>
+    </g>
+  </g>
+  <g id="stage-4" aria-label="Stage 4 projected features">
+    <path class="flow" d="M258 707H438"/>
+    <text x="350" y="699" class="math mid">H₄ (T × d)</text>
+    <text x="350" y="729" class="stage-label mid">Stage 4</text>
+    <use xlink:href="#projection-box" transform="translate(441 707)"/>
+    <path class="flow" d="M565 707H590"/>
+    <use xlink:href="#feature-sheet" transform="translate(592 707)"/>
+    <text x="585" y="742" class="feature-label end">F₄</text>
+  </g>
+  <g id="p4" aria-label="Feature fusion and the P4 edit-token distribution">
+    <g id="concatenated-features" aria-label="Concatenate F1 through F4 per token">
+      <use xlink:href="#feature-sheet" transform="translate(764 703)"/>
+      <use xlink:href="#feature-sheet" transform="translate(756 703)"/>
+      <use xlink:href="#feature-sheet" transform="translate(748 703)"/>
+      <use xlink:href="#feature-sheet" transform="translate(740 703)"/>
+      <use xlink:href="#concatenation" transform="translate(758 657)"/>
+      <text x="761" y="753" class="reading mid">F₁, F₂, F₃, F₄</text>
+    </g>
+    <path class="flow" d="M784 707H803"/>
+    <rect x="806" y="683" width="104" height="48" fill="#c8dbee" class="box"/>
+    <text x="858" y="704" class="detail-label mid">Linear</text>
+    <text x="858" y="723" class="reading mid">4d → d</text>
+    <path class="flow" d="M911 707H937"/>
+    <rect x="942" y="677" width="141" height="64" fill="#293b50" opacity=".16"/>
+    <rect x="940" y="675" width="141" height="64" fill="#edbaa2" class="box"/>
+    <rect x="942.5" y="677.5" width="136" height="59" fill="none" stroke="#fff0d1"/>
+    <text x="1010.5" y="695" class="reading mid">Span pointer</text>
+    <text x="1010.5" y="713" class="reading mid">Vocabulary</text>
+    <text x="1010.5" y="731" class="reading mid">+ local copy</text>
+    <text x="1010.5" y="758" class="note mid">P₃ biases copy scores</text>
+    <path class="flow" d="M1082 707H1108"/>
+    <text x="1150" y="706" class="prediction mid">P₄</text>
+    <text x="1150" y="733" class="detail-label mid" font-weight="700">Edit tokens</text>
+    <path class="supervision" d="M1190 704H1297"/>
+    <text x="1243" y="694" class="super-label mid">Edit loss</text>
+    <text x="1353" y="703" class="truth mid">Aligned</text>
+    <text x="1353" y="725" class="reading mid">edit program</text>
+  </g>
+  <g aria-label="One joint training objective for all stages">
+    <path d="M317 766H1393" fill="none" stroke="#d2cfbd" stroke-width="1.2"/>
+    <text x="318" y="789" font-size="20" font-weight="700">Joint training loss</text>
+    <text x="502" y="789" font-size="19">0.50 L(P₃ sentence) + 0.50 L(P₄ program) + 0.25 CE(replacement) + 0.25 BCE(edit position)</text>
+    <text x="318" y="813" font-size="18">P₃ doubles edit and right-context weights. P₄ adds 0.50 boundary CE and 0.25 deletion CE. Select by guarded range F₀.₅.</text>
+  </g>
+  <g id="word-edit-detail" aria-label="Shared contextual single-word edit module">
+    <text x="1443" y="257" class="section">Contextual word edit module</text>
+    <text x="1444" y="278" class="note">Binary detector shared by P₁, P₂ and P₃</text>
+    <text x="1668" y="306" class="math mid">Source features Fᵢ</text>
+    <path class="wire" d="M1668 311V320M1560 320H1780"/>
+    <path class="flow" d="M1560 320V330"/>
+    <path class="flow" d="M1780 320V330"/>
+    <rect x="1477" y="332" width="166" height="30" rx="0" fill="#f6f6f5" class="box"/>
+    <text x="1560" y="353" class="detail-label mid">Word-end state</text>
+    <rect x="1688" y="332" width="184" height="30" rx="0" fill="#f6f6f5" class="box"/>
+    <text x="1780" y="353" class="detail-label mid">Sentence-end state</text>
+    <path class="flow" d="M1560 363V383H1656"/>
+    <path class="flow" d="M1780 363V383H1680"/>
+    <use xlink:href="#concatenation" transform="translate(1668 383)"/>
+    <path class="flow" d="M1668 394V405"/>
+    <rect x="1522" y="407" width="292" height="34" rx="0" fill="#edbaa2" class="box"/>
+    <rect x="1524.5" y="409.5" width="287" height="29" fill="none" stroke="#fff3d5" stroke-width="1"/>
+    <text x="1668" y="430" class="detail-label mid">LayerNorm + Linear + softmax</text>
+    <path class="flow" d="M1668 442V460"/>
+    <rect x="1516" y="462" width="304" height="37" class="box" fill="#fae1df"/>
+    <text x="1668" y="487" class="detail-label mid">Align p(EDIT) to subwords</text>
+    <path class="wire" d="M1668 500V516M1560 516H1780"/>
+    <circle class="junction" cx="1668" cy="516" r="2.6"/>
+    <path class="flow" d="M1560 516V530"/>
+    <path class="flow" d="M1780 516V530"/>
+    <rect x="1461" y="532" width="198" height="42" class="box" fill="#f6f6f5"/>
+    <text x="1560" y="559" class="detail-label mid">Boundary weight gᵢ</text>
+    <rect x="1681" y="532" width="198" height="42" class="box" fill="#f6f6f5"/>
+    <text x="1780" y="559" class="detail-label mid">P₃ probability m₃</text>
+    <path class="flow" d="M1560 575V590H1694V615"/>
+    <path class="flow" d="M1780 575V602"/>
+    <rect x="1727" y="604" width="152" height="62" class="box" fill="#c8dbee"/>
+    <text x="1803" y="629" class="detail-label mid">P₄ copy logits</text>
+    <text x="1803" y="652" class="detail-label mid">subtract m₃</text>
+    <text x="1445" y="635" class="math">Hᵢ</text>
+    <path class="flow" d="M1468 627H1515"/>
+    <circle class="junction" cx="1492" cy="627" r="2.8"/>
+    <rect x="1518" y="611" width="142" height="32" rx="0" fill="#f6f6f5" class="box"/>
+    <text x="1589" y="633" class="detail-label mid">Norm + Linear</text>
+    <path class="flow" d="M1661 627H1682"/>
+    <use xlink:href="#multiply" transform="translate(1694 627)"/>
+    <path class="flow" d="M1694 638V674"/>
+    <path class="flow" d="M1492 627V686H1682"/>
+    <use xlink:href="#addition" transform="translate(1694 686)"/>
+    <path class="flow" d="M1694 697V718"/>
+    <rect x="1586" y="722" width="220" height="36" fill="#283c50" opacity=".18"/>
+    <rect x="1584" y="720" width="220" height="36" rx="0" fill="#f6c7c9" class="box"/>
+    <text x="1694" y="744" class="detail-label mid">Next-stage features</text>
+    <text x="1668" y="794" class="math mid">H′ᵢ = Hᵢ + gᵢ · W LN(Hᵢ)</text>
+  </g>
+  <g id="whole-word-decoding" aria-label="Greedy whole-word decoding and two separate review modes">
+    <path class="gray-flow" d="M1150 740V752H1401V835H25V927H38"/>
+    <text x="42" y="876" class="section">P₄ whole-word decoding</text>
+    <text x="1874" y="876" class="note end">Extended level · greedy decoding · no retries</text>
+
+    <rect x="40" y="889" width="266" height="76" rx="4" fill="#c8dbee" class="box"/>
+    <text x="173" y="919" class="node-label mid" font-weight="700">Boundary pointer</text>
+    <text x="173" y="945" class="reading mid">Ordered start and stop</text>
+    <path class="flow" d="M307 927H335"/>
+    <rect x="338" y="889" width="280" height="76" rx="4" fill="#fff1cd" class="box"/>
+    <text x="478" y="919" class="node-label mid" font-weight="700">Edit program</text>
+    <text x="478" y="945" class="reading mid">Generate text or delete</text>
+    <path class="flow" d="M619 927H649"/>
+    <rect x="652" y="889" width="292" height="76" rx="4" fill="#c7d9c3" class="box"/>
+    <text x="798" y="919" class="node-label mid" font-weight="700">Render edits</text>
+    <text x="798" y="945" class="reading mid">Preserve unedited spans</text>
+
+    <rect x="40" y="991" width="342" height="45" rx="4" fill="#f6f6f5" class="box"/>
+    <text x="211" y="1020" class="detail-label mid">Source text and word offsets</text>
+    <path class="flow" d="M383 1014H798V968"/>
+    <path class="flow" d="M945 927H996"/>
+    <circle class="junction" cx="970" cy="927" r="3"/>
+    <path class="flow" d="M970 927V1014H996"/>
+    <rect x="998" y="889" width="402" height="76" rx="4" fill="#f6c7c9" class="box"/>
+    <text x="1199" y="919" class="node-label mid" font-weight="700">Sentence guard</text>
+    <text x="1199" y="945" class="reading mid">Facts, modality and grammar</text>
+    <path class="flow" d="M1401 927H1436"/>
+    <rect x="1438" y="889" width="436" height="76" rx="4" fill="#f6f6f5" class="box"/>
+    <text x="1656" y="919" class="node-label mid" font-weight="700">Illustrative guarded rewrite</text>
+    <text x="1656" y="945" class="detail-label mid">We <tspan font-weight="700">gain</tspan> access to the records.</text>
+    <rect x="998" y="981" width="402" height="66" rx="4" fill="#f9e5e5" class="box" stroke-dasharray="8 4"/>
+    <text x="1199" y="1007" class="node-label mid" font-weight="700">Optional per-edit review</text>
+    <text x="1199" y="1031" class="reading mid">Position, deletion and P₃ context checks</text>
+    <path class="flow" d="M1401 1014H1436"/>
+    <rect x="1438" y="981" width="436" height="66" rx="4" fill="#f6f6f5" class="box" stroke-dasharray="8 4"/>
+    <text x="1656" y="1007" class="node-label mid" font-weight="700">Selective rewrite</text>
+    <text x="1656" y="1031" class="reading mid">Keep only accepted edits</text>
+  </g>
+</svg>
