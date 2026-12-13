@@ -15,6 +15,7 @@ SPAN_CONDITIONED_OUTPUT = 'runs/six_layer_joint_v9_v4_span_conditioned'
 SPAN_COPY_CONTRAST_OUTPUT = 'runs/six_layer_joint_v9_v4_span_copy_contrast'
 SPAN_LOCALIZATION_OUTPUT = 'runs/six_layer_joint_v9_v4_span_localization'
 REWRITE_CONTROL_OUTPUT = 'runs/six_layer_joint_v10_v4_rewrite_control'
+EDIT_CONTEXT_OUTPUT = 'runs/six_layer_joint_v11_v4_edit_context'
 
 
 def verify_corpus(config_path, config, data, manifest):
@@ -81,7 +82,9 @@ def main():
                         help='Train P4 with lexical change levels and reference-versus-copy ranking')
     parser.add_argument('--sampling', choices=['shuffle-epochs', 'rewrite-balanced'],
                         help='Override sentence sampling for the rewrite control comparison')
-    parser.add_argument('--checkpoint-selection', choices=['final', 'best-validation', 'best-edit-f05'],
+    parser.add_argument('--edit-context', action='store_true',
+                        help='Prioritize exact ranges, deletion calibration and context at edit boundaries')
+    parser.add_argument('--checkpoint-selection', choices=['final', 'best-validation', 'best-edit-f05', 'best-range-f05'],
                         help='Override how the checkpoint is chosen')
     parser.add_argument('--early-stopping-patience', type=int,
                         help='Stop after this many unimproved validation checks (0 disables stopping)')
@@ -135,12 +138,16 @@ def main():
         settings['span_localization'] = True
     if args.rewrite_control:
         settings['rewrite_control'] = True
+    if args.edit_context:
+        settings['edit_context'] = True
     if args.sampling:
         settings['sampling'] = args.sampling
     if settings.get('word_guidance') == 'open-vocabulary':
         settings.pop('word_data', None)
         if args.output is None and config.get('corpus_format') == 'public-revisions-v4':
-            if settings.get('rewrite_control'):
+            if settings.get('edit_context'):
+                settings['output'] = EDIT_CONTEXT_OUTPUT
+            elif settings.get('rewrite_control'):
                 settings['output'] = REWRITE_CONTROL_OUTPUT
             elif settings.get('span_localization'):
                 settings['output'] = SPAN_LOCALIZATION_OUTPUT

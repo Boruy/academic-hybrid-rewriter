@@ -13,6 +13,8 @@ from .lexical import LexicalEdit
 _WORD_UNITS = re.compile(r'\s*\S+|\s+\Z')
 _CLOSE_COPIED_SPAN = -2
 SPAN_COPY_CONTRAST_WEIGHT = .5
+BOUNDARY_LOSS_WEIGHT = .5
+DELETION_LOSS_WEIGHT = .25
 REWRITE_LEVELS = ('minimal', 'lexical', 'extended')
 DEFAULT_REWRITE_LEVEL = 'lexical'
 _ENGLISH_WORD = re.compile('[a-z]+')
@@ -32,7 +34,40 @@ def word_units(text):
     return _WORD_UNITS.findall(text)
 
 
-def exact_edit_metrics(triples):
+def context_weights(rows, encoding, eos_token_id):
+    """Emphasize changed words and the first word across each edit in P3."""
+    weights = encoding['attention_mask'].float()
+    for i, row in enumerate(rows):
+        units = list(_WORD_UNITS.finditer(row['target']))
+        alignment = SequenceMatcher(None, word_units(row['source']), [m.group() for m in units], autojunk=False)
+        left, right = encoding['offset_mapping'][i].unbind(1)
+        for kind, _, _, first, last in alignment.get_opcodes():
+            if kind == 'equal':
+                continue
+            if first < len(units):
+                begin, end = units[first].start(), units[min(last, len(units) - 1)].end()
+                weights[i, (left < end) & (right > begin) & (right > left)] = 2.
+            if last == len(units):
+                weights[i, encoding['input_ids'][i] == eos_token_id] = 2.
+    return weights
+
+
+def boundary_and_deletion_loss(scores, gold, after_nonempty_stop, config):
+    """Condition localization on a boundary action and compare deletion with all legal payloads."""
+    base = config.text_vocab_size
+    boundaries = gold >= base
+    locations = F.cross_entropy(scores[boundaries, base:], gold[boundaries] - base, reduction='sum')
+    locations = locations / boundaries.sum().clamp_min(1)
+    decisions = scores[after_nonempty_stop]
+    labels = gold[after_nonempty_stop]
+    closes = torch.arange(config.vocab_size, device=scores.device)
+    closes = (closes >= base) | (closes == config.eos_token_id)
+    binary = torch.stack((decisions[:, ~closes].logsumexp(1), decisions[:, closes].logsumexp(1)), dim=1)
+    deletion = F.cross_entropy(binary, closes[labels].long(), reduction='sum') / max(1, len(labels))
+    return BOUNDARY_LOSS_WEIGHT * locations + DELETION_LOSS_WEIGHT * deletion
+
+
+def exact_edit_metrics(triples, *, detailed=False):
     """Micro-average exact (start, stop, payload) matches within each sentence."""
     def changes(original, text):
         revised = word_units(text)
@@ -41,6 +76,7 @@ def exact_edit_metrics(triples):
                 for kind, start, stop, first, last in alignment.get_opcodes() if kind != 'equal'}
 
     matched_starts = matched_ranges = matched = missed = extra = 0
+    removed = expected_removed = correct_removed = 0
     for source, reference, prediction in triples:
         original = word_units(source)
         gold = changes(original, reference)
@@ -50,12 +86,21 @@ def exact_edit_metrics(triples):
         matched += len(gold & proposed)
         missed += len(gold - proposed)
         extra += len(proposed - gold)
+        if detailed:
+            removed += sum(not e[2] for e in proposed)
+            expected_removed += sum(not e[2] for e in gold)
+            correct_removed += sum(not e[2] for e in proposed & gold)
     denominator = 5 * matched + missed + 4 * extra
-    return dict(matched_starts=matched_starts, matched_ranges=matched_ranges,
+    result = dict(matched_starts=matched_starts, matched_ranges=matched_ranges,
                 matched=matched, missed=missed, extra=extra,
                 precision=matched / (matched + extra) if matched + extra else None,
                 recall=matched / (matched + missed) if matched + missed else None,
                 f05=5 * matched / denominator if denominator else 0.)
+    if detailed:
+        result.update(range_f05=5 * matched_ranges / denominator if denominator else 0.,
+                      deletions=dict(matched=correct_removed, extra=removed - correct_removed,
+                                     missed=expected_removed - correct_removed))
+    return result
 
 
 def span_boundary_anchors(sources, encoding, config):
@@ -310,6 +355,9 @@ def constrained_edit_loss(logits, prefix, targets, counts, config, special_ids=(
             opening_loss = opening_loss / opening.sum().clamp_min(1)
             action_loss = action_loss + opening_loss
         loss = loss + action_weight * action_loss
+        if config.edit_context:
+            decision = in_payload & is_boundary & (stop > start)
+            loss = loss + boundary_and_deletion_loss(scores, gold, decision[selected], config)
     if copy_negatives is not None:
         negative = copy_negatives[selected]
         has_negative = negative != -100
@@ -344,6 +392,7 @@ class EditProgramDecoder:
         self.await_stop = torch.zeros_like(self.counts, dtype=torch.bool)
         self.in_payload = torch.zeros_like(self.await_stop)
         self.needs_payload = torch.zeros_like(self.await_stop)
+        self.deletion_decision = torch.zeros_like(self.await_stop)
 
     def payload_ranges(self):
         return torch.stack((self.start, self.stop), dim=1).masked_fill(~self.in_payload[:, None], -1)
@@ -355,6 +404,16 @@ class EditProgramDecoder:
         allowed = _allowed_edit_tokens(self.config, self.payload_ids, self.counts, minimum, self.await_stop,
                                        self.in_payload, self.needs_payload, remaining=remaining)
         scores = logits.masked_fill(~allowed, -torch.inf)
+        if self.config.edit_context and remaining >= 2:
+            # Only the first continuation of a nonempty range can delete.
+            # Compare action masses before letting a single EOS beat diffuse text.
+            base = self.config.text_vocab_size
+            eos = self.config.eos_token_id
+            text_mass = scores[:, :base].masked_fill(~self.payload_ids, -torch.inf).logsumexp(1)
+            close_mass = torch.logaddexp(scores[:, eos], scores[:, base:].logsumexp(1))
+            require_text = self.deletion_decision & (text_mass > close_mass)
+            scores[:, eos].masked_fill_(require_text, -torch.inf)
+            scores[:, base:].masked_fill_(require_text[:, None], -torch.inf)
         if start_rank is not None:
             # Rank only legal first boundaries. Abstain on diffuse, low-mass
             # alternatives or rows where the budget leaves no such boundary.
@@ -380,6 +439,7 @@ class EditProgramDecoder:
         finishes_range = is_boundary & self.await_stop
         starts_range = is_boundary & ~self.await_stop
         self.needs_payload = finishes_range & (boundary == self.start)
+        self.deletion_decision = finishes_range & (boundary > self.start)
         self.next_start = torch.where(finishes_range, torch.maximum(boundary, self.start + 1), self.next_start)
         self.stop = torch.where(finishes_range, boundary, self.stop)
         self.start = torch.where(starts_range, boundary, self.start)

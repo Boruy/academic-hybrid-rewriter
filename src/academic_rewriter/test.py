@@ -93,7 +93,8 @@ def sentence_metrics(predictions, depth, cross_entropy):
             missed += len(reference - predicted)
             extra += len(predicted - reference)
         metrics.update(
-            exact_edits=exact_edit_metrics((r['source'], r['reference'], r['prediction']) for r in predictions),
+            exact_edits=exact_edit_metrics(((r['source'], r['reference'], r['prediction']) for r in predictions),
+                                           detailed=True),
             edit_status_counts=dict(Counter(row['edit_status'] for row in predictions)),
             edit_operation_counts=dict(
                 insert=sum(not edit['source'] for edit in edits),
@@ -115,7 +116,7 @@ def sentence_metrics(predictions, depth, cross_entropy):
     if predictions and all('guarded_prediction' in row for row in predictions):
         metrics['guarded_rewrite'] = evaluate([dict(row, prediction=row['guarded_prediction']) for row in predictions])
         metrics['guarded_rewrite']['exact_edits'] = exact_edit_metrics(
-            (r['source'], r['reference'], r['guarded_prediction']) for r in predictions)
+            ((r['source'], r['reference'], r['guarded_prediction']) for r in predictions), detailed=True)
         metrics['fallback_counts'] = dict(Counter(row['fallback'] for row in predictions if row['fallback']))
         guarded = metrics['guarded_rewrite']
         guarded['output_levels'] = dict(Counter(REWRITE_LEVELS[rewrite_level_id(r['source'], r['guarded_prediction'])]
@@ -287,6 +288,7 @@ def run(args):
         metrics['span_aggregate_start'] = args.span_aggregate_start
         metrics['span_retry'] = args.span_retry
         metrics['rewrite_level'] = args.rewrite_level
+        metrics['edit_context'] = model.config.edit_context
         metrics['selected_step'] = meta.get('selected_step')
         metrics['checkpoint_selection'] = meta.get('checkpoint_selection')
         metrics['weights_sha256'] = file_hash(root/'weights.pt')

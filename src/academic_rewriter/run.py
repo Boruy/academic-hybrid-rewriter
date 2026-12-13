@@ -11,7 +11,8 @@ from .joint_words import checkpoint_word_task, edit_target_weights, word_replace
 from .lexical import read_lexical_training
 from .rewrite import generate_predictions, same_alphanumeric_text
 from .six_layer import CHECKPOINT_DEPTHS, MIDDLE_BLOCKS, RECURRENT_BLOCKS, SixLayerConfig, SixLayerRewriter
-from .span_edits import (DEFAULT_REWRITE_LEVEL, REWRITE_LEVELS, SPAN_COPY_CONTRAST_WEIGHT, edit_labels,
+from .span_edits import (BOUNDARY_LOSS_WEIGHT, DELETION_LOSS_WEIGHT, DEFAULT_REWRITE_LEVEL, REWRITE_LEVELS,
+                         SPAN_COPY_CONTRAST_WEIGHT, context_weights, edit_labels,
                          exact_edit_metrics, rewrite_level_id, span_boundary_anchors, span_copy_negatives,
                          span_payload_weights)
 
@@ -39,6 +40,8 @@ def validation_rank(entry):
     """Lower is better. Prefer lower CE for tied edit scores, then keep the earlier step."""
     ce = entry['validation_cross_entropy']
     if 'guarded_exact_edits' in entry:
+        if 'selection_range_f05' in entry:
+            return (-entry['selection_range_f05'], -entry['guarded_exact_edits']['f05'], ce)
         return (-entry['guarded_exact_edits']['f05'], ce)
     return (ce,)
 
@@ -93,8 +96,9 @@ def _prepare_batch(rows, tokenizer, device, max_length, word_task=None, *, model
     pointer = span_mode and model_config.span_boundary_pointer
     x = tokenizer(sources, padding=True, return_tensors='pt',
                   return_offsets_mapping=word_task is not None or pointer, **limits)
+    context = span_mode and model_config.edit_context and supervise_edits
     y = tokenizer([r['target'] for r in rows], padding=True, return_tensors='pt',
-                  return_offsets_mapping=edit_weight > 1., **limits)
+                  return_offsets_mapping=edit_weight > 1. or context, **limits)
     labels = y['input_ids'].masked_fill(y['input_ids'] == tokenizer.pad_token_id, -100)
     inputs = {'input_ids':x['input_ids'].to(device),'attention_mask':x['attention_mask'].to(device),
               'labels':labels.to(device)}
@@ -102,6 +106,8 @@ def _prepare_batch(rows, tokenizer, device, max_length, word_task=None, *, model
         if max(x['input_ids'].size(1), labels.size(1)) > max_length:
             raise ValueError('Span editing requires the complete source and reference within max-length')
         programs = edit_labels(rows, tokenizer, model_config, max_length)
+        if context:
+            inputs['label_weights'] = context_weights(rows, y, tokenizer.eos_token_id).to(device)
         inputs['edit_labels'] = programs.to(device)
         if pointer:
             inputs['boundary_anchors'] = span_boundary_anchors(sources, x, model_config).to(device)
@@ -252,7 +258,7 @@ def run(args):
             raise ValueError(f'No saved validation checkpoint to initialize from: {parent}')
         metadata_file = 'result.json' if completed_parent else 'run_args.json'
         parent_meta=json.loads((parent/metadata_file).read_text(encoding='utf8'))
-        if not completed_parent and (parent_meta.get('checkpoint_selection') not in ('best-validation', 'best-edit-f05')
+        if not completed_parent and (parent_meta.get('checkpoint_selection') not in ('best-validation', 'best-edit-f05', 'best-range-f05')
                                      or not read_rows(parent/'validation_progress.jsonl')):
             raise ValueError(f'No saved validation checkpoint to initialize from: {parent}')
         if parent_meta['model']!='six_layer':
@@ -290,14 +296,17 @@ def run(args):
         args.source_copy = args.contextual_edits = True
     if open_words:
         args.word_data = None
-    if args.rewrite_control and args.span_edits is False:
+    edit_context = args.edit_context or (parent is not None and six_config.edit_context)
+    if (args.rewrite_control or edit_context) and args.span_edits is False:
         raise ValueError('Rewrite control requires span edits')
-    span_mode = args.rewrite_control or bool(args.span_edits) or (six_config.span_edits if parent else False)
-    select_edits = args.checkpoint_selection == 'best-edit-f05'
+    span_mode = edit_context or args.rewrite_control or bool(args.span_edits) or (six_config.span_edits if parent else False)
+    select_ranges = args.checkpoint_selection == 'best-range-f05'
+    select_edits = select_ranges or args.checkpoint_selection == 'best-edit-f05'
     select_best = args.checkpoint_selection != 'final'
     if select_edits and not span_mode:
-        raise ValueError('best-edit-f05 requires span edits')
-    controlled = args.rewrite_control or (parent is not None and six_config.rewrite_control)
+        raise ValueError(f'{args.checkpoint_selection} requires span edits')
+    controlled = edit_context or args.rewrite_control or (parent is not None and six_config.rewrite_control)
+    validation_level = 'extended' if edit_context else DEFAULT_REWRITE_LEVEL
     upgrade_control = parent is not None and controlled and not six_config.rewrite_control
     localization = controlled or args.span_localization or (six_config.span_localization if parent else False)
     if controlled or args.sampling == 'rewrite-balanced':
@@ -380,6 +389,8 @@ def run(args):
         six_config = replace(six_config, span_localization=True)
     if controlled and not six_config.rewrite_control:
         six_config = replace(six_config, rewrite_control=True)
+    if edit_context:
+        six_config = replace(six_config, edit_context=True)
     if open_words and not isinstance(tokenizer.backend_tokenizer.decoder, decoders.ByteLevel):
         raise ValueError('Open-vocabulary words require a byte-level tokenizer')
     tokenizer.padding_side='right'; tokenizer.save_pretrained(out/'tokenizer')
@@ -429,6 +440,8 @@ def run(args):
         terms = {f'{name}_cross_entropy': value for name, value in sentence.items()}
         if six_config.span_conditioned_payload:
             terms['deep_loss'] = terms.pop('deep_cross_entropy')
+        if edit_context:
+            terms['medium_loss'] = terms.pop('medium_cross_entropy')
         if open_words:
             replacement_loss = word_task.replacement_loss(words)
             if replacement_loss is not None:
@@ -493,12 +506,15 @@ def run(args):
         entry={'step':step,'validation_cross_entropy':value,'fixed_train_batch_loss':fixed_value,'learning_rate':before,'next_learning_rate':after}
         entry['validation_cross_entropy_by_depth'] = by_depth
         if triples:
-            edits = exact_edit_metrics(triples)
+            edits = exact_edit_metrics(triples, detailed=edit_context or select_ranges)
+            if select_ranges:
+                entry['selection_range_f05'] = edits['range_f05']
+                print(f"Guarded range F0.5={edits['range_f05']:.4f} deletions={edits['deletions']}", flush=True)
             if select_edits:
                 entry['guarded_exact_edits'] = edits
             if controlled:
                 entry['rewrite_validation'] = dict(
-                    level=DEFAULT_REWRITE_LEVEL, exact_edits=edits,
+                    level=validation_level, exact_edits=edits,
                     copy_rate=sum(s.strip() == p.strip() for s, _, p in triples) / len(triples),
                     alphanumeric_copy_rate=sum(same_alphanumeric_text(s, p) for s, _, p in triples) / len(triples),
                     output_levels=dict(Counter(REWRITE_LEVELS[rewrite_level_id(s, p)] for s, _, p in triples)))
@@ -561,7 +577,8 @@ def run(args):
             if six_config.fuse_stage_outputs:
                 p4_key, p4_label = (('deep_loss', 'p4_loss') if six_config.span_conditioned_payload
                                     else ('deep_cross_entropy', 'p4_ce'))
-                progress += (f" p3_ce={entry['medium_cross_entropy']:.4f}"
+                medium_key = 'medium_loss' if edit_context else 'medium_cross_entropy'
+                progress += (f" p3_loss={entry[medium_key]:.4f}"
                              f" {p4_label}={entry[p4_key]:.4f}")
                 if 'word_cross_entropy' in entry:
                     progress += f" word_ce={entry['word_cross_entropy']:.4f}"
@@ -662,9 +679,12 @@ def run(args):
     if controlled or args.sampling == 'rewrite-balanced':
         result['rewrite_training_counts'] = dict(zip(REWRITE_LEVELS, map(len, groups)))
     if controlled:
-        result.update(rewrite_control=True, rewrite_level=DEFAULT_REWRITE_LEVEL,
+        result.update(rewrite_control=True, rewrite_level=validation_level,
                       copy_objective='gold-vs-copy-and-retain',
                       selected_rewrite_validation=(best_entry if select_best else final_validation)['rewrite_validation'])
+    if edit_context:
+        result.update(edit_context=True, boundary_loss_weight=BOUNDARY_LOSS_WEIGHT,
+                      deletion_loss_weight=DELETION_LOSS_WEIGHT, context_token_weight=2.)
     if six_config.span_conditioned_payload:
         result['span_action_loss_weight'] = SPAN_ACTION_LOSS_WEIGHT
     if six_config.span_copy_contrast:
@@ -677,6 +697,8 @@ def run(args):
     if select_edits:
         result['checkpoint_selection_metric'] = 'Guarded validation exact edit F0.5, then lower P4 cross-entropy'
         result['selected_guarded_exact_edits'] = best_entry['guarded_exact_edits']
+        if select_ranges:
+            result['checkpoint_selection_metric'] = 'Guarded range F0.5, exact edit F0.5, then lower P4 CE'
     torch.save(model.state_dict(),out/'weights.pt')
     for name, data in [('training_log.json', log), ('validation_log.json', validation_history),
                        ('validation_examples.json', predictions)]:
@@ -738,6 +760,8 @@ def parser():
                    help='Add local start scoring and exact first-boundary supervision to copy contrast')
     p.add_argument('--rewrite-control', action='store_true',
                    help='Condition P4 on lexical change and rank target decisions above copying')
+    p.add_argument('--edit-context', action='store_true',
+                   help='Train all edit boundaries, deletion decisions and contextual transitions')
     p.add_argument('--d-model',type=int,default=192,help='Six-layer hidden width')
     p.add_argument('--attention-heads',type=int,default=4,help='Six-layer attention head count')
     p.add_argument('--ffn-dim',type=int,default=768,help='Six-layer Transformer feed-forward width')
@@ -748,9 +772,8 @@ def parser():
     p.add_argument('--lr-patience',type=int,default=1,help='Number of unimproved validation checks tolerated before reducing LR')
     p.add_argument('--min-lr',type=float,default=1e-6)
     p.add_argument('--init-checkpoint',help='Initialize matching model, tokenizer and config from local weights; start a new optimizer')
-    p.add_argument('--checkpoint-selection', choices=['final', 'best-validation', 'best-edit-f05'],
-                   default='best-validation', help='Select the final step, lowest validation CE or highest guarded '
-                   'validation exact edit F0.5. Both validation modes include step 0.')
+    p.add_argument('--checkpoint-selection', choices=['final', 'best-validation', 'best-edit-f05', 'best-range-f05'],
+                   default='best-validation', help='Select by step, CE, exact edits or ranges. Validation includes step 0.')
     p.add_argument('--early-stopping-patience',type=int,default=0,help='Stop after this many unimproved validation checks; 0 disables')
     p.add_argument('--sampling', choices=['random-batches', 'shuffle-epochs', 'balanced', 'rewrite-balanced'],
                    default='shuffle-epochs', help='Balanced batches use half real pairs, rounded up')

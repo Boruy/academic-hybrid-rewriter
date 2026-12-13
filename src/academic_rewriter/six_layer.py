@@ -67,6 +67,7 @@ class SixLayerConfig:
     span_copy_contrast: bool = False
     span_localization: bool = False
     rewrite_control: bool = False
+    edit_context: bool = False
 
     def __post_init__(self):
         if self.recurrent_block not in RECURRENT_BLOCKS:
@@ -99,6 +100,8 @@ class SixLayerConfig:
             raise ValueError('Span localization requires span copy contrast')
         if self.rewrite_control and not self.span_localization:
             raise ValueError('Rewrite control requires span localization')
+        if self.edit_context and not self.rewrite_control:
+            raise ValueError('Edit context requires rewrite control')
         if self.contextual_edits and not self.source_copy:
             raise ValueError('Contextual edit guidance requires source copying')
         if self.candidate_guidance and (self.prediction_stages != 4 or not self.replacement_labels):
@@ -389,7 +392,8 @@ class SixLayerRewriter(nn.Module):
                 raise ValueError('This checkpoint has no rewrite control')
             return None
         if rewrite_ids is None:
-            rewrite_ids = tokens.new_full((tokens.size(0),), REWRITE_LEVELS.index(DEFAULT_REWRITE_LEVEL))
+            level = 'extended' if self.config.edit_context else DEFAULT_REWRITE_LEVEL
+            rewrite_ids = tokens.new_full((tokens.size(0),), REWRITE_LEVELS.index(level))
         if (rewrite_ids.dtype != torch.long or rewrite_ids.shape != (tokens.size(0),)
                 or not ((rewrite_ids >= 0) & (rewrite_ids < len(REWRITE_LEVELS))).all()):
             raise ValueError('Expected one valid rewrite level per source')
@@ -710,7 +714,7 @@ class SixLayerRewriter(nn.Module):
                 loss_fn = F.nll_loss if self.copy_head is not None and depth == 'deep' else F.cross_entropy
                 next_logits = logits[:, :-1].reshape(-1, logits.size(-1))
                 targets = expected.reshape(-1)
-                if weights is not None and depth == 'deep':
+                if weights is not None and (depth == 'deep' or self.config.edit_context):
                     token_loss = loss_fn(next_logits, targets, ignore_index=-100, reduction='none')
                     loss = (token_loss.reshape_as(weights) * weights).sum() / weights.sum()
                 else:
@@ -746,7 +750,8 @@ class SixLayerRewriter(nn.Module):
         """Compute the auxiliary sentence and final rewrite objectives."""
         if self.config.span_edits:
             return {depth: self(input_ids, attention_mask, labels, depth=depth, word_guidance=word_guidance,
-                                label_weights=label_weights, edit_labels=edit_labels,
+                                label_weights=None if self.config.edit_context and depth == 'deep' else label_weights,
+                                edit_labels=edit_labels,
                                 edit_label_weights=edit_label_weights, boundary_anchors=boundary_anchors,
                                 edit_special_ids=edit_special_ids, span_action_weight=span_action_weight,
                                 edit_copy_negatives=edit_copy_negatives, rewrite_ids=rewrite_ids).loss

@@ -99,6 +99,26 @@ def span_fact_error(source, candidate):
     return None
 
 
+_BROKEN_CONTEXT = re.compile(
+    r"\b(?:a|an|the)\s+(?:a|an|the|than|of|by|from|with|and|or)\b"
+    r"|\b(?:of|by|from|with)\s+(?:of|by|than)\b"
+    r"|\b(?:a|an)\s+(?:promising|important|significant|useful|effective|novel|reliable)\s+(?:of|by)\b"
+    r"|\b(?:a|an|the|of|with|from|to)\s*(?=[,;:!?]|\.(?:\s|$)|$)"
+)
+
+
+def context_error(source, candidate):
+    """Check newly introduced gaps only. A source may already contain fragments."""
+    def gaps(text):
+        return Counter(' '.join(match.group().split()) for match in _BROKEN_CONTEXT.finditer(text.casefold()))
+    if gaps(candidate) - gaps(source):
+        return 'broken_word_context'
+    artifacts = r'[✓✔✗✘]|REF_'
+    if Counter(re.findall(artifacts, candidate)) - Counter(re.findall(artifacts, source)):
+        return 'introduced_artifact'
+    return None
+
+
 def span_quality_error(source, candidate, edits):
     """Identify new surface corruption in a rendered rewrite."""
     if source == candidate:
@@ -157,7 +177,7 @@ def resolve_rewrite_level(config, requested, *, shallow=False):
         return None
     if requested is not None and requested not in REWRITE_LEVELS:
         raise ValueError(f'Unknown rewrite level: {requested}')
-    return requested or DEFAULT_REWRITE_LEVEL
+    return requested or ('extended' if config.edit_context else DEFAULT_REWRITE_LEVEL)
 
 
 def resolve_span_retry(config, requested, *, aggregate=False, shallow=False):
@@ -270,6 +290,8 @@ def _generate_once(model, tokenizer, sources, inputs, max_new_tokens, *, depth, 
             result = dict(prediction=prediction, edits=[asdict(edit) for edit in edits],
                           edit_error=None, fact_error=fact_error,
                           quality_error=span_quality_error(source, prediction, edits), edit_status=status)
+            if model.config.edit_context and not result['quality_error']:
+                result['quality_error'] = context_error(source, prediction)
         if not result['prediction']:
             fallback = 'empty_candidate'
         elif model.config.eos_token_id not in tokens[1:]:

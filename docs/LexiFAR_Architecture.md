@@ -80,9 +80,17 @@ Training assigns levels using the target. Lowercase both texts and assign `minim
 
 At the first divergence from an exact span copy, replace the previous penalty on total copy probability with `softplus(log p(copy) − log p(gold))`. When closing a copied prefix would reproduce the source, sum the probabilities of legal closing actions for the negative. On lexical and extended pairs also compare immediate EOS with the gold first boundary. Average over marked decisions and retain the 0.5 coefficient within P4. This term is training-only. Unchanged pairs contribute no negatives. P4 validation CE still uses legal continuations without these auxiliary terms.
 
+## Edit context experiment
+
+The [v11 trial](LexiFAR_Training.md#evaluate-edit-context) keeps the v10 parameters and six blocks. At every gold start and stop, an auxiliary cross-entropy compares the correct boundary with other legal boundaries. This separates location errors from the choice to emit text. The mean boundary loss has weight 0.5 within P4.
+
+Immediately after the stop of a nonempty range, EOS or a new start would delete the range. A text token would begin its replacement. A second cross-entropy compares the log-summed scores for these two actions, with weight 0.25 within P4. Insertions and later payload tokens skip this decision. During decoding, when there is room for text and EOS, deletion is blocked if legal payload tokens collectively outweigh all closing actions. Otherwise the decoder keeps its greedy choice. The extra losses run during training only.
+
+P3 gives double weight to changed target words and the first following word, including the word after a deletion. Sentence-final edits emphasize EOS. This teaches the shared layers to model how the revised text rejoins its context. The final guard also rejects newly introduced article and preposition gaps, a short list of orphaned modifiers and stray check marks or reference placeholders. These English heuristics can miss errors and reject valid phrases. They do not parse syntax or replace human review.
+
 ## Inference and evaluation
 
-Controlled checkpoints default to `lexical` and single-pass decoding. They also guard against changed counts of common modal verbs. Explicit `--span-retry` keeps the requested level across attempts. The [validation protocol](LexiFAR_Training.md#train-and-compare-rewrite-levels) reports changes in lexical overlap and exact reference matches separately.
+V10 defaults to `lexical` and v11 to `extended`. Both use single-pass decoding and guard against changed counts of common modal verbs. Explicit `--span-retry` keeps the requested level across attempts. The [validation protocol](LexiFAR_Training.md#train-and-compare-rewrite-levels) reports changes in lexical overlap and exact reference matches separately.
 
 V9 checkpoints record their open-vocabulary mode, stage layout, boundary pointer and span-conditioning settings in `six_layer_config.json`. Span-conditioned checkpoints use local copying automatically. The decoder still conditions on the full source prefix.
 

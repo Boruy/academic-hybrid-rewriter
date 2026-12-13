@@ -41,7 +41,7 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 ## Train and test the latest model
 
-The [v10 training trial](docs/LexiFAR_Training.md#train-and-compare-rewrite-levels) adds [learned lexical change levels](docs/LexiFAR_Architecture.md#learned-rewrite-levels) to the six-layer model. It balances training examples by lexical change and directly ranks reference decisions against copying. Compare all three levels on validation with retries disabled. Training and quality checks are pending.
+The final report uses [v10](docs/LexiFAR_Training.md#train-and-compare-rewrite-levels) at step 600 with extended rewriting and retries disabled. Of 93 validation sentences, 67 changed after guards. Twelve of 146 reference edits matched both boundaries and none matched the full replacement. The [v11 experiment](docs/LexiFAR_Training.md#evaluate-edit-context) adds supervision for location, deletion and grammatical context. It starts from v10 and writes to a separate directory. Its results are pending.
 
 ### V9 localization baseline
 

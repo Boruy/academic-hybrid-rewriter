@@ -1,10 +1,37 @@
-# LexiFAR v9 training and testing
+# LexiFAR training and evaluation
 
 Run the commands in PowerShell from an installed checkout with the prepared v4 corpus. Adjust `P:\MLProject` if your checkout is elsewhere. [Environment setup](Environment_Setup.md) · [Prepare v4](Dataset_Card.md#public-revision-corpus-v4)
 
+## Evaluate edit context
+
+The [edit context trial](LexiFAR_Architecture.md#edit-context-experiment) fine-tunes the completed v10 checkpoint in a separate directory. Keep the existing v10 results intact. The following pilot uses 300 updates, learning rate 0.00002 and the same sampling, seed and extended decoding for the comparison. Run these commands manually.
+
+```powershell
+& {
+    Set-Location -LiteralPath 'P:\MLProject' -ErrorAction Stop
+    $python = '.\.venv\Scripts\python.exe'
+    $parent = 'runs/six_layer_joint_v10_v4_rewrite_control'
+    $trial = 'runs/six_layer_joint_v11_v4_edit_context'
+    & $python -m unittest discover -s tests -v
+    if ($LASTEXITCODE -ne 0) { throw 'Regression checks failed.' }
+    & $python scripts/train_six_layer.py --init-checkpoint $parent --edit-context `
+        --sampling rewrite-balanced --checkpoint-selection best-range-f05 --output $trial `
+        --steps 300 --lr 0.00002 --eval-every 50 --log-every 25 --seed 42
+    if ($LASTEXITCODE -ne 0) { throw 'Context training failed.' }
+    $common = @('--data', '.cache/academic-pairs-v4', '--split', 'validation', '--batch-size', '8',
+                '--max-new-tokens', '194', '--rewrite-level', 'extended', '--no-span-retry')
+    & $python -m academic_rewriter.test @common --checkpoint $parent --output "$trial/evaluation/v10-comparison"
+    if ($LASTEXITCODE -ne 0) { throw 'Parent comparison failed.' }
+    & $python -m academic_rewriter.test @common --checkpoint $trial
+    if ($LASTEXITCODE -ne 0) { throw 'Trial evaluation failed.' }
+}
+```
+
+Compare `v10-comparison` and `validation-194-extended` under the trial's evaluation folder. Check raw and guarded `exact_edits` for matched starts, ranges, exact replacements, and matched, missed and extra deletions. The deletion counts come from re-aligning sentences, so they can differ from raw program counts. Check `fallback_counts`, copy rate and the changed sentences alongside them. The selection score is guarded range F0.5, computed as five times matching ranges divided by four times the proposed edit count plus reference edit count. Ties favor exact edit F0.5 and then lower P4 CE. Step 0 is eligible and uses the new decoder and guards before any training. A win at step 0 gives no evidence of a training gain.
+
 ## Train and compare rewrite levels
 
-This v10 pilot starts from the completed v9 localization checkpoint. Use a fresh output directory. The frozen v4 files stay intact. The training pools contain 8,287 minimal, 3,446 lexical and 1,467 extended examples under the [level definitions](LexiFAR_Architecture.md#learned-rewrite-levels). The sampler shuffles each pool, takes turns across pools and reshuffles an exhausted pool. At batch size 16, 600 steps expose the model to 3,200 examples per level, including repeats. The fixed final step measures an updated model even if the initial checkpoint has the highest validation F0.5. This is a pilot budget, not an optimal step estimate.
+This v10 pilot starts from the completed v9 localization checkpoint. Use a fresh output directory. The frozen v4 files stay intact. The completed run records 8,196 minimal, 3,494 lexical and 1,510 extended examples under the [level definitions](LexiFAR_Architecture.md#learned-rewrite-levels). The sampler shuffles each pool, takes turns across pools and reshuffles an exhausted pool. At batch size 16, 600 steps expose the model to 3,200 examples per level, including repeats. The fixed final step measures an updated model even if the initial checkpoint has the highest validation F0.5.
 
 ```powershell
 & {

@@ -12,14 +12,15 @@ import torch
 
 from academic_rewriter.joint_words import word_replacements
 from academic_rewriter.lexical import LexicalEdit
-from academic_rewriter.rewrite import (generate_predictions, load_checkpoint, resolve_rewrite_level, resolve_span_retry, rewrite_neural,
+from academic_rewriter.rewrite import (context_error, generate_predictions, load_checkpoint, resolve_rewrite_level, resolve_span_retry, rewrite_neural,
                                        span_fact_error, span_quality_error)
 from academic_rewriter.run import _prepare_batch, build_subword_tokenizer, parser, read_rows, rewrite_batches, run, validation_rank
 from academic_rewriter.six_layer import SixLayerConfig, SixLayerRewriter, SourceCopyHead
 from academic_rewriter.span_edits import (EditProgramDecoder, _CLOSE_COPIED_SPAN, apply_edit_program,
                                           constrained_edit_loss, edit_labels, encode_edit_program, exact_edit_metrics,
                                           span_boundary_anchors, span_copy_negatives, span_payload_copy_mask,
-                                          span_payload_weights, rewrite_level_id)
+                                          span_payload_weights, rewrite_level_id, context_weights,
+                                          boundary_and_deletion_loss)
 from academic_rewriter.test import parser as evaluation_parser, run as evaluate_checkpoint, sentence_metrics
 
 
@@ -37,6 +38,68 @@ def config_for(tokenizer, *, span_edits=True, span_boundary_pointer=False, span_
 
 
 class SpanEditTests(unittest.TestCase):
+    def test_edit_context_catches_new_gaps_without_banning_original_terms(self):
+        for source, revised in [('More in text than here.', 'More in the than here.'),
+                                ('A promising extension of X.', 'A promising of X.'),
+                                ('Models of words by Smith.', 'Models of by Smith.'),
+                                ('We use the model.', 'We use the.')]:
+            self.assertEqual(context_error(source, revised), 'broken_word_context')
+        self.assertIsNone(context_error('See the table.', 'See a table of results.'))
+        self.assertIsNone(context_error('Labels of by type.', 'New labels of by type.'))
+        self.assertIsNone(context_error('Use x / y.', 'Use x and y.'))
+        self.assertEqual(context_error('We use data.', 'We ✓ data.'), 'introduced_artifact')
+
+    def test_context_weights_cover_right_neighbor_and_final_deletion(self):
+        rows = [dict(source='A B C', target='A D C'), dict(source='A B C', target='A C'),
+                dict(source='A B C', target='A B')]
+        encoding = dict(input_ids=torch.tensor([[1, 4, 5, 6, 2], [1, 4, 6, 2, 0], [1, 4, 5, 2, 0]]),
+                        attention_mask=torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 1, 0], [1, 1, 1, 1, 0]]),
+                        offset_mapping=torch.tensor([[(0, 0), (0, 1), (2, 3), (4, 5), (0, 0)],
+                                                     [(0, 0), (0, 1), (2, 3), (0, 0), (0, 0)],
+                                                     [(0, 0), (0, 1), (2, 3), (0, 0), (0, 0)]]))
+        self.assertEqual(context_weights(rows, encoding, 2).tolist(),
+                         [[1, 1, 2, 2, 1], [1, 1, 2, 1, 0], [1, 1, 1, 2, 0]])
+
+    def test_boundary_and_deletion_gradients_include_subsequent_starts(self):
+        config = config_for(range(8))
+        base = config.text_vocab_size
+        scores = torch.zeros(4, config.vocab_size, requires_grad=True)
+        # First start, stop, deletion followed by a new start, replacement.
+        gold = torch.tensor([base, base + 1, base + 2, 4])
+        mask = torch.tensor([False, False, True, True])
+        loss = boundary_and_deletion_loss(scores, gold, mask, config)
+        loss.backward()
+        self.assertTrue(torch.isfinite(scores.grad).all())
+        self.assertLess(scores.grad[2, base + 2], 0.)
+        self.assertLess(scores.grad[2, 2], 0.)
+        self.assertGreater(scores.grad[3, 2], 0.)
+        self.assertEqual(boundary_and_deletion_loss(scores[:1], torch.tensor([2]), mask[:1], config).item(), 0.)
+
+    def test_deletion_requires_support_at_the_first_payload_step_only(self):
+        config = replace(config_for(range(8), span_boundary_pointer=True, span_conditioned_payload=True),
+                         span_copy_contrast=True, span_localization=True, rewrite_control=True, edit_context=True)
+        base = config.text_vocab_size
+        decoder = EditProgramDecoder(config, [2, 2, 2], 'cpu')
+        for boundaries in ([base] * 3, [base + 1, base + 1, base]):
+            logits = torch.full((3, config.vocab_size), -100.)
+            logits[torch.arange(3), boundaries] = 0.
+            decoder.choose(logits, first=False, remaining=8)
+        logits = torch.full_like(logits, -100.)
+        logits[:, 2] = 0.
+        logits[:, 4:6] = torch.tensor([-.3, -.4])
+        logits[1, 2] = 3.
+        self.assertEqual(decoder.choose(logits, first=False, remaining=5).tolist(), [4, 2, 4])
+        self.assertEqual(decoder.choose(logits, first=False, remaining=4).tolist(), [2, 2, 2])
+
+    def test_range_selection_separates_localization_from_payload_and_deletion(self):
+        scores = exact_edit_metrics([('We get data.', 'We obtain data.', 'We use data.'),
+                                     ('We also test.', 'We test.', 'We test.')], detailed=True)
+        self.assertEqual(scores['range_f05'], 1.)
+        self.assertEqual(scores['f05'], .5)
+        self.assertEqual(scores['deletions'], dict(matched=1, extra=0, missed=0))
+        baseline = dict(validation_cross_entropy=1., guarded_exact_edits=scores, selection_range_f05=.4)
+        self.assertLess(validation_rank(dict(baseline, selection_range_f05=.6)), validation_rank(baseline))
+
     def test_rewrite_training_levels_and_balanced_sampling(self):
         self.assertEqual(rewrite_level_id('Pre-trained model.', 'Pretrained MODEL!'), 0)
         self.assertEqual(rewrite_level_id('We often test.', 'We test.'), 0)
@@ -153,6 +216,19 @@ class SpanEditTests(unittest.TestCase):
             evaluated, = read_rows(output/'evaluation'/'validation-26-extended'/'predictions.jsonl')
             single = rewrite_neural(rows[0]['source'], None, output, 'cpu', rewrite_level='extended')
             self.assertEqual(single['prediction'], evaluated['guarded_prediction'])
+
+            trial = root/'context'
+            args = parser().parse_args(['--data', str(root), '--output', str(trial), '--word-data', str(words),
+                                        '--init-checkpoint', str(output), '--device', 'cpu', '--max-length', '24',
+                                        '--steps', '1', '--batch-size', '3', '--checkpoint-selection', 'best-range-f05',
+                                        '--sampling', 'rewrite-balanced', '--edit-context'])
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = run(args)
+            self.assertEqual(result['selected_rewrite_validation']['level'], 'extended')
+            self.assertIn('range_f05', result['selected_guarded_exact_edits'])
+            saved, _, _ = load_checkpoint(trial, 'cpu')
+            self.assertTrue(saved.config.edit_context)
+            self.assertEqual(resolve_rewrite_level(saved.config, None), 'extended')
 
     def test_ranked_starts_filter_weak_illegal_and_unaffordable_boundaries(self):
         config = config_for(range(8))
