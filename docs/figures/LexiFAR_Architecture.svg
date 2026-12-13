@@ -1,14 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
      width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="diagram-title diagram-description">
-  <title id="diagram-title">LexiFAR v8 architecture and whole-word editing</title>
-  <desc id="diagram-description">Four supervised stages share a six-block backbone. The first and second stages
-    use one unidirectional tanh RNN each, the third uses two Transformers, and the fourth uses two Mamba blocks. Source-only
-    word predictions at the first three stages produce position weights and probability-weighted replacement
-    vectors for the next stage. Stage three also has an auxiliary sentence loss. All four projected features
-    are concatenated per token and projected from 4d to d. P4 mixes tied vocabulary and source-copy
-    probabilities, then decodes ordered source spans and replacement text. The renderer applies the
-    edit program to the original sentence. Single-sentence inference checks protected expressions.
-    The right panel expands the shared contextual word edit module.</desc>
+  <title id="diagram-title">LexiFAR v11 architecture and whole-word editing</title>
+  <desc id="diagram-description">Two tanh RNNs, two Transformers and two Mamba blocks form four stages.
+    A shared binary word detector guides the next stage. A focused decoder learns word replacement.
+    P3 predicts reference sentences with extra weight on edits and right context. P4 combines all four
+    projections, predicts source spans and chooses text or deletion. The reported sentence guard and
+    optional per-edit review are separate outputs of the same complete program.</desc>
   <defs>
     <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="8" refX="8.3" refY="4" orient="auto" viewBox="0 0 9 8">
       <path d="M0 0.5 8.5 4 0 7.5Z" fill="#161d28"/>
@@ -50,13 +47,13 @@
       <rect x="2" y="-21" width="190" height="46" fill="#293b50" opacity=".16"/>
       <rect x="0" y="-23" width="190" height="46" fill="#edbaa2" stroke="#21364e" stroke-width="1.75"/>
       <rect x="2.5" y="-20.5" width="185" height="41" fill="none" stroke="#fff0d1" stroke-width="1"/>
-      <text x="95" y="7" class="node-label mid">Shared word head</text>
+      <text x="95" y="7" class="node-label mid">KEEP / EDIT head</text>
     </g>
     <g id="build-guide-box">
       <rect x="2" y="-14" width="190" height="32" fill="#293b50" opacity=".21"/>
       <rect x="0" y="-16" width="190" height="32" fill="#f6c7c9" stroke="#253952" stroke-width="1.7"/>
       <rect x="2" y="-14" width="186" height="28" fill="none" stroke="#e9d9d6" stroke-width=".8"/>
-      <text x="95" y="6" class="guide-label mid">Build word guide</text>
+      <text x="95" y="6" class="guide-label mid">Build position guide</text>
     </g>
   </defs>
   <style>
@@ -65,18 +62,18 @@
     .end { text-anchor:end; }
     .section { font-size:21px; }
     .node-label,.projection,.op-label,.stage-label,.group-label,.source-label { font-family:Arial,"Liberation Sans",sans-serif; }
-    .node-label { font-size:19px; }
+    .node-label { font-size:20px; }
     .projection { font-size:20px; fill:#af4e1e; }
-    .op-label { font-size:16px; }
-    .stage-label { font-size:16px; }
+    .op-label { font-size:17px; }
+    .stage-label { font-size:18px; }
     .group-label { font-size:20px; }
-    .guide-label,.detail-label { font-size:18px; }
-    .reading { font-size:16px; }
+    .guide-label,.detail-label { font-size:19px; }
+    .reading { font-size:18px; }
     .math { font-size:19px; font-style:italic; }
     .prediction { font-size:30px; font-style:italic; }
-    .super-label { font-size:17px; font-style:italic; }
+    .super-label { font-size:18px; font-style:italic; }
     .truth { font-size:20px; }
-    .note { font-size:16px; fill:#414851; }
+    .note { font-size:17px; fill:#414851; }
     .feature-label { font-size:23px; font-style:italic; fill:#593378; }
     .panel { fill:#f5f5f4; stroke:#171b22; stroke-width:2.8; stroke-dasharray:16 8; }
     .warm-panel { fill:#f5f5f4; stroke:#e6dfbc; stroke-width:2.6; stroke-dasharray:17 7; }
@@ -165,7 +162,7 @@
     <rect x="1182" y="97" width="61" height="38" rx="0" fill="#e1dedc" class="box"/>
     <text x="1212.5" y="122" class="detail-label mid">max</text>
     <text x="1275" y="122" class="math">g</text>
-    <text x="1154" y="202" class="reading mid">m = source-aligned edit probability</text>
+    <text x="1154" y="202" class="reading mid">m = aligned edit probability</text>
   </g>
   <g id="notation" aria-label="Diagram notation">
     <text x="1331" y="42" class="section">Notation</text>
@@ -183,16 +180,18 @@
     <text x="1665" y="186" font-size="24">Supervision</text>
   </g>
   <g id="backbone" aria-label="Six-layer sequence backbone">
-    <text x="147" y="48" class="mid" font-size="32" font-weight="700">LexiFAR v8</text>
+    <text x="147" y="48" class="mid" font-size="32" font-weight="700">LexiFAR v11</text>
     <rect x="38" y="64" width="218" height="85" fill="#242c35" stroke="#9b9da0" stroke-width="4"/>
-    <text x="147" y="84" class="source-label mid" font-size="13" style="fill:#e2e5e5">Source sentence</text>
+    <text x="147" y="84" class="source-label mid" font-size="16" style="fill:#e2e5e5">Source sentence</text>
     <text x="147" y="111" class="mid" font-size="23" style="fill:#fff">We <tspan font-style="italic" fill="#ffdda0">get</tspan> access</text>
     <text x="147" y="136" class="mid" font-size="23" style="fill:#fff">to the records.</text>
     <path class="gray-flow" d="M147 151V174"/>
     <rect x="45" y="177" width="204" height="49" rx="5" fill="#f9f9f8" stroke="#8e9496" stroke-width="2.7"/>
     <text x="147" y="198" class="detail-label mid">BPE + embeddings</text>
-    <text x="147" y="216" class="reading mid">Token · position · segment</text>
-    <path class="gray-flow" d="M147 227V264"/>
+    <text x="147" y="216" class="mid" font-size="16">Token · position · segment</text>
+    <path class="gray-flow" d="M147 257V266"/>
+    <rect class="box" x="45" y="234" width="204" height="23" fill="#fff1cd"/>
+    <text x="147" y="251" class="mid" font-size="17">+ level on P₄ target</text>
     <rect x="39" y="270" width="220" height="48" fill="#283c50" opacity=".18"/>
     <rect x="37" y="268" width="220" height="48" rx="0" fill="#edbaa2" class="box"/>
     <rect x="39.5" y="270.5" width="215" height="43" fill="none" stroke="#fff3d5" stroke-width="1"/>
@@ -239,10 +238,10 @@
     <rect x="79" y="614" width="136" height="24" rx="0" fill="#f8d9d8" class="box"/>
     <text x="147" y="632" class="reading mid">Fuse E₃</text>
     <use xlink:href="#stage-arrow" transform="translate(147 649)"/>
-    <text x="147" y="792" class="note mid">T = sequence length · d = 192</text>
+    <text x="147" y="792" class="note mid">T = token count · d = 192</text>
   </g>
   <g aria-label="Central stage panel headings">
-    <text x="314" y="255" class="section">Stage projections and fusion</text>
+    <text x="314" y="255" class="section">Stage projections and feature fusion</text>
     <text x="1394" y="254" class="note end" font-style="italic">Training supervision</text>
   </g>
   <!-- Each stage has a separate route into the per-token concatenation. -->
@@ -266,8 +265,8 @@
     <path class="flow" d="M921 292H960"/>
     <text x="982" y="301" class="prediction mid">P₁</text>
     <path class="supervision" d="M1015 292H1171"/>
-    <text x="1093" y="284" class="super-label mid">Word CE</text>
-    <text x="1190" y="299" class="truth">Word label</text>
+    <text x="1093" y="284" class="super-label mid">Edit BCE</text>
+    <text x="1190" y="299" class="truth">KEEP / EDIT label</text>
     <g id="e1" aria-label="Source-only word guide E1 feeds the next backbone stage">
       <path class="flow" d="M982 308V353H923"/>
       <use xlink:href="#build-guide-box" transform="translate(730 353)"/>
@@ -290,8 +289,8 @@
     <path class="flow" d="M921 414H960"/>
     <text x="982" y="423" class="prediction mid">P₂</text>
     <path class="supervision" d="M1015 414H1171"/>
-    <text x="1093" y="406" class="super-label mid">Word CE</text>
-    <text x="1190" y="421" class="truth">Word label</text>
+    <text x="1093" y="406" class="super-label mid">Edit BCE</text>
+    <text x="1190" y="421" class="truth">KEEP / EDIT label</text>
     <g id="e2" aria-label="Source-only word guide E2 feeds the next backbone stage">
       <path class="flow" d="M982 430V473H923"/>
       <use xlink:href="#build-guide-box" transform="translate(730 473)"/>
@@ -314,8 +313,8 @@
     <path class="flow" d="M921 552H960"/>
     <text x="982" y="561" class="prediction mid">P₃</text>
     <path class="supervision" d="M1015 552H1171"/>
-    <text x="1093" y="544" class="super-label mid">Word CE</text>
-    <text x="1190" y="559" class="truth">Word label</text>
+    <text x="1093" y="544" class="super-label mid">Edit BCE</text>
+    <text x="1190" y="559" class="truth">KEEP / EDIT label</text>
     <g id="e3" aria-label="Source-only word guide E3 feeds the next backbone stage">
       <path class="flow" d="M982 568V626H923"/>
       <use xlink:href="#build-guide-box" transform="translate(730 626)"/>
@@ -330,8 +329,17 @@
     <path class="flow" d="M921 510H952"/>
     <text x="981" y="516" class="math mid">P₃<tspan baseline-shift="super" font-style="normal" font-size="12">aux</tspan></text>
     <path class="supervision" d="M1015 510H1171"/>
-    <text x="1093" y="501" class="super-label mid">Sentence CE</text>
+    <text x="1093" y="501" class="super-label mid">Weighted CE</text>
     <text x="1190" y="517" class="truth">Reference tokens</text>
+    <g aria-label="Separate word replacement training with the first four blocks">
+      <rect class="box" x="1019" y="594" width="185" height="49" fill="#f3d3bf"/>
+      <text x="1111" y="614" class="detail-label mid">Focused decoder</text>
+      <text x="1111" y="634" class="note mid">Blocks 1–4</text>
+      <path class="supervision" d="M1213 619H1280"/>
+      <text x="1246" y="609" class="super-label mid">CE</text>
+      <text x="1341" y="615" class="detail-label mid">Word</text>
+      <text x="1341" y="636" class="detail-label mid">replacement</text>
+    </g>
   </g>
   <g id="stage-4" aria-label="Stage 4 projected features">
     <path class="flow" d="M258 707H438"/>
@@ -359,27 +367,27 @@
     <rect x="942" y="677" width="141" height="64" fill="#293b50" opacity=".16"/>
     <rect x="940" y="675" width="141" height="64" fill="#edbaa2" class="box"/>
     <rect x="942.5" y="677.5" width="136" height="59" fill="none" stroke="#fff0d1"/>
-    <text x="1010.5" y="695" class="reading mid">LayerNorm</text>
-    <text x="1010.5" y="713" class="reading mid">Tied vocabulary</text>
-    <text x="1010.5" y="731" class="reading mid">+ source copy</text>
-    <text x="1010.5" y="758" class="note mid">E₃ biases copy attention</text>
+    <text x="1010.5" y="695" class="reading mid">Span pointer</text>
+    <text x="1010.5" y="713" class="reading mid">Vocabulary</text>
+    <text x="1010.5" y="731" class="reading mid">+ local copy</text>
+    <text x="1010.5" y="758" class="note mid">P₃ biases copy scores</text>
     <path class="flow" d="M1082 707H1108"/>
     <text x="1150" y="706" class="prediction mid">P₄</text>
     <text x="1150" y="733" class="detail-label mid" font-weight="700">Edit tokens</text>
     <path class="supervision" d="M1190 704H1297"/>
-    <text x="1243" y="694" class="super-label mid">Program CE</text>
+    <text x="1243" y="694" class="super-label mid">Edit loss</text>
     <text x="1353" y="703" class="truth mid">Aligned</text>
     <text x="1353" y="725" class="reading mid">edit program</text>
   </g>
   <g aria-label="One joint training objective for all stages">
     <path d="M317 766H1393" fill="none" stroke="#d2cfbd" stroke-width="1.2"/>
     <text x="318" y="789" font-size="20" font-weight="700">Joint training loss</text>
-    <text x="500" y="789" font-size="18">0.50 CE(P₃ sentence) + 0.50 CE(P₄ edits) + 0.25 CE(word replacement) + 0.25 BCE(edit position)</text>
-    <text x="500" y="812" class="note">P₄ training weight: 2× for inserted or replacement text. Checkpoint selection uses unweighted P₄ validation CE.</text>
+    <text x="502" y="789" font-size="19">0.50 L(P₃ sentence) + 0.50 L(P₄ program) + 0.25 CE(replacement) + 0.25 BCE(edit position)</text>
+    <text x="318" y="813" font-size="18">P₃ doubles edit and right-context weights. P₄ adds 0.50 boundary CE and 0.25 deletion CE. Select by guarded range F₀.₅.</text>
   </g>
   <g id="word-edit-detail" aria-label="Shared contextual single-word edit module">
     <text x="1443" y="257" class="section">Contextual word edit module</text>
-    <text x="1444" y="278" class="note">Shared at P₁, P₂ and P₃</text>
+    <text x="1444" y="278" class="note">Binary detector shared by P₁, P₂ and P₃</text>
     <text x="1668" y="306" class="math mid">Source features Fᵢ</text>
     <path class="wire" d="M1668 311V320M1560 320H1780"/>
     <path class="flow" d="M1560 320V330"/>
@@ -394,24 +402,23 @@
     <path class="flow" d="M1668 394V405"/>
     <rect x="1522" y="407" width="292" height="34" rx="0" fill="#edbaa2" class="box"/>
     <rect x="1524.5" y="409.5" width="287" height="29" fill="none" stroke="#fff3d5" stroke-width="1"/>
-    <text x="1668" y="430" class="detail-label mid">Word head + masked softmax</text>
-    <path class="wire" d="M1668 442V456M1560 456H1780"/>
-    <path class="flow" d="M1560 456V468"/>
-    <path class="flow" d="M1780 456V468"/>
-    <rect x="1477" y="470" width="166" height="34" rx="0" fill="#fae1df" class="box"/>
-    <text x="1560" y="493" class="detail-label mid">1 − p(KEEP)</text>
-    <rect x="1688" y="470" width="184" height="34" fill="#fae1df" class="box"/>
-    <text x="1780" y="492" class="math mid">Σ<tspan baseline-shift="sub" font-size="12">c ≠ KEEP</tspan> p(c) v<tspan baseline-shift="sub" font-size="12">c</tspan></text>
-    <path class="flow" d="M1560 505V526"/>
-    <path class="flow" d="M1780 505V526"/>
-    <rect x="1477" y="528" width="166" height="34" rx="0" fill="#f6f6f5" class="box"/>
-    <text x="1560" y="551" class="detail-label mid">Span + boundary</text>
-    <rect x="1688" y="528" width="184" height="34" rx="0" fill="#f6f6f5" class="box"/>
-    <text x="1780" y="551" class="detail-label mid">Align to word span</text>
-    <path class="flow" d="M1560 563V587H1694V615"/>
-    <text x="1575" y="579" class="math">gᵢ</text>
-    <path class="flow" d="M1780 563V686H1706"/>
-    <text x="1792" y="587" class="math">rᵢ</text>
+    <text x="1668" y="430" class="detail-label mid">LayerNorm + Linear + softmax</text>
+    <path class="flow" d="M1668 442V460"/>
+    <rect x="1516" y="462" width="304" height="37" class="box" fill="#fae1df"/>
+    <text x="1668" y="487" class="detail-label mid">Align p(EDIT) to subwords</text>
+    <path class="wire" d="M1668 500V516M1560 516H1780"/>
+    <circle class="junction" cx="1668" cy="516" r="2.6"/>
+    <path class="flow" d="M1560 516V530"/>
+    <path class="flow" d="M1780 516V530"/>
+    <rect x="1461" y="532" width="198" height="42" class="box" fill="#f6f6f5"/>
+    <text x="1560" y="559" class="detail-label mid">Boundary weight gᵢ</text>
+    <rect x="1681" y="532" width="198" height="42" class="box" fill="#f6f6f5"/>
+    <text x="1780" y="559" class="detail-label mid">P₃ probability m₃</text>
+    <path class="flow" d="M1560 575V590H1694V615"/>
+    <path class="flow" d="M1780 575V602"/>
+    <rect x="1727" y="604" width="152" height="62" class="box" fill="#c8dbee"/>
+    <text x="1803" y="629" class="detail-label mid">P₄ copy logits</text>
+    <text x="1803" y="652" class="detail-label mid">subtract m₃</text>
     <text x="1445" y="635" class="math">Hᵢ</text>
     <path class="flow" d="M1468 627H1515"/>
     <circle class="junction" cx="1492" cy="627" r="2.8"/>
@@ -426,41 +433,44 @@
     <rect x="1586" y="722" width="220" height="36" fill="#283c50" opacity=".18"/>
     <rect x="1584" y="720" width="220" height="36" rx="0" fill="#f6c7c9" class="box"/>
     <text x="1694" y="744" class="detail-label mid">Next-stage features</text>
-    <text x="1668" y="794" class="math mid">H′ᵢ = Hᵢ + gᵢ · W LN(Hᵢ) + rᵢ</text>
+    <text x="1668" y="794" class="math mid">H′ᵢ = Hᵢ + gᵢ · W LN(Hᵢ)</text>
   </g>
-  <g id="whole-word-decoding" aria-label="Constrained edit decoding, rendering and protected-expression checks">
-    <path class="gray-flow" d="M1150 740V752H1401V835H25V942H38"/>
-    <text x="42" y="878" class="section">P₄ whole-word decoding</text>
+  <g id="whole-word-decoding" aria-label="Greedy whole-word decoding and two separate review modes">
+    <path class="gray-flow" d="M1150 740V752H1401V835H25V927H38"/>
+    <text x="42" y="876" class="section">P₄ whole-word decoding</text>
+    <text x="1874" y="876" class="note end">Extended level · greedy decoding · no retries</text>
 
-    <rect x="40" y="904" width="266" height="76" rx="4" fill="#c8dbee" class="box"/>
-    <text x="173" y="935" class="node-label mid" font-weight="700">Constrained decoder</text>
-    <text x="173" y="959" class="reading mid">Ordered, non-overlapping spans</text>
-    <path class="flow" d="M307 942H335"/>
+    <rect x="40" y="889" width="266" height="76" rx="4" fill="#c8dbee" class="box"/>
+    <text x="173" y="919" class="node-label mid" font-weight="700">Boundary pointer</text>
+    <text x="173" y="945" class="reading mid">Ordered start and stop</text>
+    <path class="flow" d="M307 927H335"/>
+    <rect x="338" y="889" width="280" height="76" rx="4" fill="#fff1cd" class="box"/>
+    <text x="478" y="919" class="node-label mid" font-weight="700">Edit program</text>
+    <text x="478" y="945" class="reading mid">Generate text or delete</text>
+    <path class="flow" d="M619 927H649"/>
+    <rect x="652" y="889" width="292" height="76" rx="4" fill="#c7d9c3" class="box"/>
+    <text x="798" y="919" class="node-label mid" font-weight="700">Render edits</text>
+    <text x="798" y="945" class="reading mid">Preserve unedited spans</text>
 
-    <rect x="338" y="904" width="280" height="76" rx="4" fill="#fff1cd" class="box"/>
-    <text x="478" y="935" class="node-label mid" font-weight="700">Edit program</text>
-    <text x="478" y="959" class="reading mid">[start, end) + BPE replacement</text>
-    <path class="flow" d="M619 942H649"/>
-
-    <rect x="652" y="904" width="292" height="76" rx="4" fill="#c7d9c3" class="box"/>
-    <text x="798" y="935" class="node-label mid" font-weight="700">Render edits</text>
-    <text x="798" y="959" class="reading mid">Copy untouched source spans</text>
-    <path class="flow" d="M945 942H974"/>
-
-    <rect x="977" y="904" width="306" height="76" rx="4" fill="#f6c7c9" class="box"/>
-    <text x="1130" y="929" class="node-label mid" font-weight="700">Fact safeguard</text>
-    <text x="1130" y="951" class="reading mid">Numbers, comparisons, identifiers</text>
-    <text x="1130" y="970" class="note mid">Single-sentence inference</text>
-    <path class="flow" d="M1284 942H1313"/>
-
-    <rect x="1316" y="904" width="558" height="76" rx="4" fill="#f6f6f5" class="box"/>
-    <text x="1595" y="933" class="node-label mid" font-weight="700">Example final rewrite</text>
-    <text x="1595" y="959" class="detail-label mid">We <tspan font-weight="700">gain</tspan> access to the records.</text>
-
-    <rect x="40" y="1003" width="280" height="38" rx="4" fill="#f6f6f5" class="box"/>
-    <text x="180" y="1028" class="detail-label mid">Original text and word offsets</text>
-    <path class="flow" d="M321 1022H798V983"/>
-    <text x="977" y="1019" class="note">Batch evaluation exports the rendered prediction and diagnostic flags.</text>
-    <text x="977" y="1041" class="note">Single-sentence inference returns the source when rendering or fact checks fail.</text>
+    <rect x="40" y="991" width="342" height="45" rx="4" fill="#f6f6f5" class="box"/>
+    <text x="211" y="1020" class="detail-label mid">Source text and word offsets</text>
+    <path class="flow" d="M383 1014H798V968"/>
+    <path class="flow" d="M945 927H996"/>
+    <circle class="junction" cx="970" cy="927" r="3"/>
+    <path class="flow" d="M970 927V1014H996"/>
+    <rect x="998" y="889" width="402" height="76" rx="4" fill="#f6c7c9" class="box"/>
+    <text x="1199" y="919" class="node-label mid" font-weight="700">Sentence guard</text>
+    <text x="1199" y="945" class="reading mid">Facts, modality and grammar</text>
+    <path class="flow" d="M1401 927H1436"/>
+    <rect x="1438" y="889" width="436" height="76" rx="4" fill="#f6f6f5" class="box"/>
+    <text x="1656" y="919" class="node-label mid" font-weight="700">Illustrative guarded rewrite</text>
+    <text x="1656" y="945" class="detail-label mid">We <tspan font-weight="700">gain</tspan> access to the records.</text>
+    <rect x="998" y="981" width="402" height="66" rx="4" fill="#f9e5e5" class="box" stroke-dasharray="8 4"/>
+    <text x="1199" y="1007" class="node-label mid" font-weight="700">Optional per-edit review</text>
+    <text x="1199" y="1031" class="reading mid">Position, deletion and P₃ context checks</text>
+    <path class="flow" d="M1401 1014H1436"/>
+    <rect x="1438" y="981" width="436" height="66" rx="4" fill="#f6f6f5" class="box" stroke-dasharray="8 4"/>
+    <text x="1656" y="1007" class="node-label mid" font-weight="700">Selective rewrite</text>
+    <text x="1656" y="1031" class="reading mid">Separate evaluation pending</text>
   </g>
 </svg>

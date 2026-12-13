@@ -1,6 +1,6 @@
 # LexiFAR architecture
 
-LexiFAR v9 trains a word-level KEEP/EDIT detector, a focus-conditioned replacement decoder and a sentence-level rewriter on a shared six-block backbone.
+LexiFAR v11 trains a word-level KEEP/EDIT detector, a focus-conditioned replacement decoder and a sentence-level rewriter on a shared six-block backbone. It adds supervision for edit boundaries, deletion decisions and the context where a revised span rejoins the sentence.
 
 | Prediction | Model | Role |
 | --- | --- | --- |
@@ -11,22 +11,9 @@ LexiFAR v9 trains a word-level KEEP/EDIT detector, a focus-conditioned replaceme
 
 ## Architecture and loss
 
-```mermaid
-flowchart LR
-    Source["Source sentence"] --> RNN["Two tanh RNN blocks"]
-    RNN --> Transformer["Two Transformer blocks"]
-    Transformer --> Mamba["Two Mamba blocks"]
-    RNN --> Detector["Shared KEEP/EDIT detector"]
-    Transformer --> Detector
-    Detector --> Focus["Word position selected for replacement"]
-    Focus --> Decoder["Focus-conditioned BPE decoder"]
-    RNN --> Fusion["P4 feature fusion"]
-    Transformer --> Fusion
-    Mamba --> Fusion
-    Fusion --> Starts["Local edit start scores"]
-    Starts --> Program
-    Fusion --> Program["Whole-word edit program"]
-```
+![LexiFAR v11 with four stage projections, binary word feedback, P4 span decoding and separate sentence and per-edit checks](figures/LexiFAR_Architecture.svg)
+
+[Open the vector diagram](figures/LexiFAR_Architecture.svg). The solid output boxes show the sentence guard evaluated at step 200. The dashed output boxes show optional per-edit review. Both branches use the same decoded program. The example illustrates how the renderer applies an edit.
 
 The shared detector concatenates the projected final subword of the source span with the projected sentence-end representation. Layer normalization and a linear layer produce two logits. Source spans are aligned by character offsets in the BPE tokenizer. The probability of EDIT is scattered over the span, and a three-token dilation-minus-erosion operation emphasizes its boundary. The resulting weight scales a learned residual before the next stage. P4 subtracts the unexpanded P3 edit probability from each source position's copy attention logit.
 
