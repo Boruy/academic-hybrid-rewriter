@@ -43,7 +43,30 @@ For an existing offline environment, run the offline setup block. To add SacreBL
 
 [Train v11](docs/LexiFAR_Training.md#train-v11) · [Validate and test v11](docs/LexiFAR_Training.md#test-v11)
 
-The final report uses the selected step 200 checkpoint. On 93 TETRA validation sentences, the guarded decoder changed 62, matched 12 of 146 reference ranges and reproduced one complete edit. The evaluation commands also report per-edit review separately.
+The [two-page final report](docs/LexiFAR_Final_Report.html) uses the step 200 checkpoint selected on 93 TETRA validation sentences. On the 460-sentence diagnostic test, the sentence guard reproduced 4 of 809 reference edits and made 442 extra edits. Per-edit review reproduced 2 and made 16 extra edits. Earlier experiments inspected this split.
+
+### Reproducing the report
+
+To check Table 1 without weights, run this PowerShell block from any directory. It uses the published counts. Each proposal is either an exact match or an extra edit. The copy baseline has no proposals, so its precision is undefined.
+
+```powershell
+$references = 809
+@(
+    @{ Method = 'Copy input';      Hits = 0; Extra = 0 }
+    @{ Method = 'Sentence guard';  Hits = 4; Extra = 442 }
+    @{ Method = 'Per-edit review'; Hits = 2; Extra = 16 }
+) | ForEach-Object {
+    $proposals = $_.Hits + $_.Extra
+    [pscustomobject]@{
+        Method = $_.Method
+        PrecisionPct = $(if ($proposals) { [math]::Round(100 * $_.Hits / $proposals, 2) })
+        RecallPct = [math]::Round(100 * $_.Hits / $references, 2)
+        ExactF05Pct = [math]::Round(500 * $_.Hits / (4 * $proposals + $references), 2)
+    }
+}
+```
+
+To generate predictions, follow the [v4 corpus instructions](docs/Dataset_Card.md#public-revision-corpus-v4) and [v11 run instructions](docs/LexiFAR_Training.md). The repository does not distribute the local v10 initialization weights or the selected v11 weights. The count check above cannot reproduce model outputs or ROUGE-L.
 
 Open the [offline results viewer](docs/results/index.html) in a local browser and select the completed run directory. It reads the training and validation logs plus each pair of `evaluation/<group>/metrics.json` and `predictions.jsonl` files. Switch between evaluation groups, search by ID or sentence, and compare the source, human reference and raw prediction with word-level highlighting. The training view plots the 20-step moving average and the fused validation cross-entropy. The viewer skips evaluation files that predate the current completion record or weights.
 

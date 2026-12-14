@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>LexiFAR | Learning where to edit academic prose | CS 1675 Final Report</title>
+<style>
+@page{size:A4;margin:0}
+*{box-sizing:border-box}
+body{margin:0;background:#e5ecee;color:#173549;font:10.9pt/1.27 Cambria,Georgia,serif;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+section{position:relative;width:209.8mm;height:296.8mm;padding:13mm 16mm;background:white;margin:auto;break-after:page}
+section:last-of-type{break-after:auto}
+header,footer,.byline,h1,h2,table,figcaption,svg,.note{font-family:Arial,sans-serif}
+header,footer,.byline{display:flex;align-items:baseline;justify-content:space-between}
+header{border-top:3pt solid #173549;padding-top:6pt;font-size:8.6pt;text-transform:uppercase;letter-spacing:1pt;font-weight:bold}
+footer{position:absolute;bottom:12mm;left:16mm;right:16mm;border-top:.7pt solid #b9cacc;padding-top:6pt;font-size:9pt;color:#425d6b}
+h1,h2,p,figure{margin:0}
+h1{font-size:23pt;letter-spacing:-.8pt;line-height:1.15;margin:12pt 0 7pt}
+h2{font-size:14pt;line-height:1.2;margin:11pt 0 4pt;letter-spacing:-.25pt}
+h2 span{font-size:10pt;vertical-align:1pt;margin-right:8pt}
+span,a{color:#006e67}
+a{text-underline-offset:2px}
+.byline{font-size:9.1pt;margin-bottom:10pt}
+.lead{font-size:12.2pt;line-height:1.26;border-left:3pt solid #00776e;background:#ebf6f4;padding:8pt 11pt}
+p+p{margin-top:5pt}
+svg{width:100%;display:block;fill:#173549}
+figure{margin:7pt 0}
+figcaption,.note{font-size:9.3pt;color:#425d6b;line-height:1.35;margin-top:4pt}
+.split{display:grid;grid-template-columns:1fr 1.1fr;gap:14pt;align-items:center}
+.split figure{margin:0}
+table{width:100%;border-collapse:collapse;font-size:10pt;font-variant-numeric:tabular-nums;margin:8pt 0 4pt}
+td,th{text-align:right;border-bottom:.6pt solid #c8d6dc;padding:4pt 4pt}
+td:first-child,th:first-child{text-align:left;padding-left:6pt}
+th{font-size:9pt;background:#173549;color:#fff}
+tr:last-child{background:#ebf6f4;color:#005f59;font-weight:bold}
+.case td,.case th{text-align:left}
+.bad{color:#a33e15;font-weight:bold}
+.repo{border-top:1.5pt solid #00776e;margin-top:10pt;padding-top:6pt}
+.repo a{font-weight:bold}
+@media screen{section{margin:14px auto;box-shadow:0 2px 12px #17354926}}
+</style>
+<section>
+<header>CS 1675 &nbsp; / &nbsp; Machine Learning &nbsp; · &nbsp; Fall 2026 <span>Final project report &nbsp; / &nbsp; 01</span></header>
+<h1><span>LexiFAR</span> &nbsp;Learning where to edit academic prose</h1>
+<div class="byline"><b>Borui Ning &nbsp; · &nbsp; Lichen Wang &nbsp; · &nbsp; Haoxiang Ning &nbsp; · &nbsp; Lingfeng Lu</b>Instructor &nbsp; Dr. Weizhi Tang</div>
+<p class="lead">Can a model improve academic prose without changing a scientific claim? We built LexiFAR to locate edits, generate replacements and copy the rest of the sentence.</p>
+<h2><span>01</span>From published revisions to training examples</h2>
+<p>We collected 13,200 sentence pairs from <a href="https://aclanthology.org/W16-0506/">AESW</a> (7,200) and <a href="https://aclanthology.org/2024.lrec-main.257/">CASIMIR</a> (6,000). We included unchanged sentences so the model could learn when to leave a sentence alone. We aligned each source with its revision to obtain whole-word edits and extracted 1,786 word-level examples from AESW.</p>
+<p>We split <a href="https://github.com/chemicaltree/tetra">TETRA</a> by paper (93 validation sentences from 13 papers and 460 test sentences from 51 others). We excluded normalized evaluation text from training and learned byte-level BPE on training text alone.</p>
+<h2><span>02</span>How the six-layer model makes an edit</h2>
+<figure>
+<svg viewBox="0 0 660 135" role="img" aria-label="Four stages feed the final edit decoder. The first three also pass word edit probabilities to the next stage.">
+<defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path fill="#00776e" d="M0 0L8 4L0 8Z"/></marker></defs>
+<g fill="#ecf5f4" stroke="#89b9b5"><rect x="1" y="1" width="143" height="56"/><rect x="172" y="1" width="143" height="56"/><rect x="343" y="1" width="143" height="56"/><rect x="514" y="1" width="145" height="56"/></g>
+<g stroke="#00776e" fill="none" stroke-width="1.8" marker-end="url(#tip)"><path d="M145 29H169"/><path d="M316 29H340"/><path d="M487 29H511"/><path d="M72 57V77H330V95"/></g>
+<path d="M244 57V77M415 57V77M587 57V77H330" stroke="#00776e" fill="none" stroke-width="1.8"/>
+<rect y="97" width="660" height="37" fill="#173549"/>
+<g text-anchor="middle" font-size="14" font-weight="bold"><text x="72" y="23">P1 · tanh RNN</text><text x="244" y="23">P2 · tanh RNN</text><text x="415" y="23">P3 · Transformer ×2</text><text x="587" y="23">P4 · Mamba ×2</text>
+<text x="330" y="121" fill="#fff">Fuse P1–P4 → Select a span → Replace, insert or delete → Copy untouched text</text></g>
+<g text-anchor="middle" font-size="13"><text x="72" y="43">Local context</text><text x="244" y="43">Refine edit cues</text><text x="415" y="43">Causal attention</text><text x="587" y="43">Selective state</text></g>
+</svg>
+<figcaption><b>Figure 1.</b> Lexically Guided Feature Fusion for Academic Rewriting. Each horizontal arrow carries hidden states and word-level edit probabilities. All four stages contribute to the final decoder.</figcaption>
+</figure>
+<p><b>Locate.</b> Two unidirectional tanh RNNs encode the sentence from left to right. Two Transformer blocks attend to earlier tokens, and two Mamba blocks selectively update a running state. At P1–P3, a shared classifier estimates KEEP or EDIT for each word. These probabilities guide the next stage and reduce the final decoder’s tendency to copy words flagged for editing.</p>
+<p><b>Rewrite.</b> An auxiliary decoder learns to replace a marked word one subword at a time. P3 also predicts the revised sentence, giving double weight to edited words and the next word. P4 combines all four feature sets and predicts ordered start and end positions plus replacement text. Equal positions insert text. An empty replacement deletes the selected words.</p>
+<p><b>Check.</b> We compared two ways to review the same proposed edits. The sentence guard restores the input if it detects a changed number, citation, negation or certain grammar errors. Per-edit review checks each change separately and uses P3 to score how well it fits the surrounding words.</p>
+<h2><span>03</span>Training and checkpoint selection</h2>
+<div class="split">
+<p>We fine-tuned 3.12 million parameters from v10 for 300 AdamW updates (batch 16, learning rate 0.00002, seed 42). We sampled minimal, lexical and extended revisions equally. Every 50 steps we decoded greedily in extended mode with a 194-token limit and no retries.</p>
+<figure>
+<svg viewBox="0 0 335 129" role="img" aria-label="Validation range F0.5 peaks at 13.10 percent after 200 updates.">
+<text x="0" y="12" font-size="12" font-weight="bold">Validation range F0.5 (%)</text>
+<path d="M19 37H316M19 70H316M19 103H316" fill="none" stroke="#cbdadd"/>
+<path d="M20 76.38L69 80.78L118 58.78L167 71.76L216 34.8L265 97.06L314 103" stroke="#00776e" stroke-width="2.5" fill="none"/>
+<g fill="#00776e"><circle cx="20" cy="76.38" r="3"/><circle cx="69" cy="80.78" r="3"/><circle cx="118" cy="58.78" r="3"/><circle cx="167" cy="71.76" r="3"/><circle cx="216" cy="34.8" r="4.5" fill="#ad451d"/><circle cx="265" cy="97.06" r="3"/><circle cx="314" cy="103" r="3"/></g>
+<g text-anchor="middle" font-size="12" font-weight="bold"><text x="20" y="68">11.21</text><text x="69" y="72">11.01</text><text x="118" y="50">12.01</text><text x="167" y="63">11.42</text><text x="216" y="25" fill="#ad451d">13.10</text><text x="271" y="84">10.27</text><text x="314" y="94">10.00</text></g>
+<g text-anchor="middle" font-size="12"><text x="20" y="123">0</text><text x="69" y="123">50</text><text x="118" y="123">100</text><text x="167" y="123">150</text><text x="216" y="123">200</text><text x="265" y="123">250</text><text x="314" y="123">300</text></g>
+</svg>
+<figcaption><b>Figure 2.</b> Guarded range F<sub>0.5</sub> by training step. We selected step 200, the highest score.</figcaption>
+</figure>
+</div>
+<footer>LexiFAR &nbsp; / &nbsp; Model and methods <a href="https://github.com/Boruy/academic-hybrid-rewriter">github.com/Boruy/academic-hybrid-rewriter</a></footer>
+</section>
+<section>
+<header>CS 1675 &nbsp; / &nbsp; LexiFAR v11 <span>Final project report &nbsp; / &nbsp; 02</span></header>
+<h1>Fewer extra edits, fewer matches</h1>
+<p class="lead">Reviewing each edit separately cut extra edits from <b>442 to 16</b> on 460 test sentences. Exact matches fell from <b>four to two</b> out of 809 reference edits.</p>
+<h2><span>04</span>Final results on TETRA</h2>
+<p>We aligned the output and the human revision separately to the source. A <b>range match</b> requires the same start and end positions. An <b>exact match</b> also requires identical replacement text. On validation, the guarded model matched 12 of 146 ranges but reproduced only one edit in full.</p>
+<table>
+<thead><tr><th>Test output</th><th>Changed sentences</th><th>Range hits</th><th>Exact</th><th>Extra edits</th><th>Exact F<sub>0.5</sub></th><th>ROUGE-L</th></tr></thead>
+<tbody>
+<tr><td>Copy input</td><td>0 / 460</td><td>0</td><td>0</td><td>0</td><td>0.00%</td><td>0.9048</td></tr>
+<tr><td>Sentence guard</td><td>336 / 460</td><td>35</td><td>4</td><td>442</td><td>0.77%</td><td>0.8640</td></tr>
+<tr><td>Per-edit review</td><td>18 / 460</td><td>2</td><td>2</td><td>16</td><td>1.14%</td><td>0.9036</td></tr>
+</tbody></table>
+<p class="note"><b>Table 1.</b> Diagnostic test on 51 papers. Earlier experiments had already examined this split. Extra edits are proposals without an exact match. F<sub>0.5</sub> = 5 × matches / (4 × proposals + reference edits) favors precision.</p>
+<p>Per-edit review raised exact precision from 4/446 (0.90%) to 2/18 (11.11%) but returned 96.09% of sentences unchanged. Both methods missed all 94 reference deletions. Copying the input scored highest on whitespace ROUGE-L because much of each reference already appeared in the source.</p>
+<h2><span>05</span>What went wrong and how we responded</h2>
+<p><b>Finding the right span.</b> We added training losses for edit boundaries and the choice between deletion and replacement. Even so, the sentence guard matched 49 test edit starts but only 35 complete ranges. On validation, range F<sub>0.5</sub> peaked at 13.10% and fell to 10.00% by the final step.</p>
+<p><b>Mixed edits.</b> The sentence guard sometimes accepted a typo alongside a useful correction. We added per-edit review so the model could reject one change and keep the other.</p>
+<table class="case">
+<thead><tr><th>Validation excerpt</th><th>Spelling</th><th>Noun number</th><th>Hyphenation</th></tr></thead>
+<tbody>
+<tr><td>Source</td><td>a tweet or</td><td>neural networks</td><td>fully-connected</td></tr>
+<tr><td>Sentence guard</td><td>a <b class="bad">twent to</b> or</td><td>neural networks</td><td>fully connected</td></tr>
+<tr><td>Per-edit review</td><td>a tweet or</td><td>neural networks</td><td>fully connected</td></tr>
+<tr><td>Human reference</td><td>a tweet or</td><td>neural network</td><td>fully connected</td></tr>
+</tbody></table>
+<p class="note"><b>Table 2.</b> Per-edit review kept the hyphen correction and rejected the typo. Both outputs missed the singular form.</p>
+<h2><span>06</span>What we learned</h2>
+<p>We learned to measure location, wording and abstention separately. High overlap can reward copying, and one correct edit can hide a damaged sentence. A single reference can also miss valid alternatives. We would keep human editors in control until independent reviewers assess fluency and meaning.</p>
+<div class="repo">
+<b>Code and reproduction</b> &nbsp; <a href="https://github.com/Boruy/academic-hybrid-rewriter">github.com/Boruy/academic-hybrid-rewriter</a>
+<p class="note">The <a href="https://github.com/Boruy/academic-hybrid-rewriter#reproducing-the-report">README</a> shows how to recompute exact scores from Table 1. At <a href="https://github.com/Boruy/academic-hybrid-rewriter/tree/1c994b51de6391e66c4e5f696b72ca7ec5549f40">commit 1c994b5</a>, follow the <a href="https://github.com/Boruy/academic-hybrid-rewriter/blob/1c994b51de6391e66c4e5f696b72ca7ec5549f40/docs/Dataset_Card.md#public-revision-corpus-v4">v4 data guide</a> and <a href="https://github.com/Boruy/academic-hybrid-rewriter/blob/1c994b51de6391e66c4e5f696b72ca7ec5549f40/docs/LexiFAR_Training.md">v11 training and evaluation commands</a>. Training requires external data and v10 weights. Evaluation requires TETRA and the step 200 v11 weights. Checkpoints are stored separately.</p>
+</div>
+<footer>LexiFAR &nbsp; / &nbsp; Results and lessons <span>CS 1675 &nbsp; · &nbsp; Fall 2026</span></footer>
+</section>
+</html>
